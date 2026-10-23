@@ -1,5 +1,6 @@
 node_modules
 dist
+dist-crazygames
 poki-build
 *.zip
 .DS_Store

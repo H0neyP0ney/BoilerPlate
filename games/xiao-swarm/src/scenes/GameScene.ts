@@ -1,6 +1,6 @@
 import { setSkinLoader } from '../assets/skinSheets';
 import Phaser from 'phaser';
-import { clamp, damp, DebugOverlay, MoveInput, music, poki, RunFlow, sfx, storage, DEV_TOOLS, devLog } from '@xiao/engine';
+import { clamp, damp, DebugOverlay, MoveInput, music, poki, publisher, RunFlow, sfx, storage, DEV_TOOLS, devLog } from '@xiao/engine';
 import { CROWD, FREE_GAMES, INTERSTITIALS_ENABLED, PLAYTIME_TEST, SCENES, VISUAL, ptFreeRevives, ptOn } from '../config';
 import { RETENTION_MILESTONES, TIME_MILESTONES, survivedBucket } from '../data/analytics';
 import { BalanceTracker } from '../balanceAnalytics';
@@ -290,7 +290,7 @@ export class GameScene extends Phaser.Scene {
 
   /** Pub interstitielle avant la prochaine partie ? Pas avant les `FREE_GAMES` premières parties jouées (compteur mémorisé d'une session à l'autre). */
   private adBeforeNextGame(): boolean {
-    return INTERSTITIALS_ENABLED && storage.get('gamesPlayed', 0) >= FREE_GAMES;
+    return INTERSTITIALS_ENABLED && publisher.capabilities.ads && storage.get('gamesPlayed', 0) >= FREE_GAMES;
   }
 
   /** Premier input du joueur : le gameplay démarre (Poki) et la musique se lance (en boucle, sans relance si elle joue déjà). */
@@ -462,9 +462,9 @@ export class GameScene extends Phaser.Scene {
     this.session.chooseUpgrade(index);
   }
 
-  /** Relance contre vidéo récompensée : solo seulement (en ligne, le choix est limité à 5 s et le monde ne s'arrête pas pour une pub), jamais pendant le tutoriel. */
+  /** Relance contre vidéo récompensée : solo seulement (en ligne, le choix est limité à 5 s et le monde ne s'arrête pas pour une pub), jamais pendant le tutoriel, et seulement si l'éditeur propose des pubs récompensées (sinon le bouton ne ferait rien). */
   get canRewardReroll(): boolean {
-    return !this.session.online && !this.session.sim.tutorial?.active;
+    return publisher.capabilities.rewarded && !this.session.online && !this.session.sim.tutorial?.active;
   }
 
   /**
@@ -608,7 +608,7 @@ export class GameScene extends Phaser.Scene {
       time,
       kills: this.kills,
       best,
-      canRevive: !online && !victory && !this.revived,
+      canRevive: !online && !victory && !this.revived && publisher.capabilities.rewarded, // revive par vidéo : seulement si l'éditeur a des pubs récompensées (le Free Revive, lui, reste)
       freeRevive: this.freeRevives > 0 && !this.revived,
       scores: scoreRows(sim.squads, this.session.localPlayer),
       title: connectionLost ? t('connectionLost') : undefined,
@@ -650,7 +650,7 @@ export class GameScene extends Phaser.Scene {
 
   private async chestAd(id: number): Promise<void> {
     const gems = this.session.sim.gems;
-    if (this.session.online || !this.flow.interrupt()) return gems.adResult(id, false);
+    if (this.session.online || !publisher.capabilities.rewarded || !this.flow.interrupt()) return gems.adResult(id, false); // pas de pub récompensée chez cet éditeur : le coffre n'est pas ouvert
     poki.measure('reward', 'gem_chest', 'interact');
     this.chestsAd.add(id); // ce coffre ne compte pas comme « expiré » quand il disparaît
     let ok = false;

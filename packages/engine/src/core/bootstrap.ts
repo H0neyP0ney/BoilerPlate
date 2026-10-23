@@ -1,6 +1,6 @@
 import { DEV_TOOLS } from './devTools';
 import Phaser from 'phaser';
-import { poki } from '../poki/poki';
+import { publisher } from '../publisher';
 
 /** Touches qui feraient défiler la page Poki parente : flèches, espace, PageUp / PageDown, Fin / Début (codes clavier Phaser). */
 const SCROLL_KEYS = [37, 38, 39, 40, 32, 33, 34, 35, 36];
@@ -67,7 +67,7 @@ export interface BootOptions {
   safeSize?: number;
   backgroundColor?: number | string;
   scenes: Phaser.Types.Scenes.SceneType[];
-  /** Appelé après poki.init(), avant la création du jeu (i18n, storage…). */
+  /** Appelé après publisher.init(), avant la création du jeu (i18n, storage…). */
   beforeCreate?: () => void;
   /** Surcharge libre de la config Phaser. */
   config?: Partial<Phaser.Types.Core.GameConfig>;
@@ -81,7 +81,7 @@ export interface BootOptions {
  */
 export async function bootPokiGame(opts: BootOptions): Promise<Phaser.Game> {
   preventPageScroll();
-  await poki.init();
+  await publisher.init();
   opts.beforeCreate?.();
 
   const size = opts.safeSize ?? 720;
@@ -102,7 +102,7 @@ export async function bootPokiGame(opts: BootOptions): Promise<Phaser.Game> {
     ...opts.config,
   });
 
-  poki.attachGame(game);
+  publisher.attachGame(game);
   keepAudioUnlocked(game);
   // Dev : accès console / outils de test (`__game.scene.getScene('Game')`).
   if (DEV_TOOLS) (window as unknown as { __game: Phaser.Game }).__game = game;

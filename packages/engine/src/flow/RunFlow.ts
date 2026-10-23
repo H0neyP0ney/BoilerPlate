@@ -1,4 +1,4 @@
-import { poki } from '../poki/poki';
+import { publisher as poki } from '../publisher'; // `poki` : nom historique de l'éditeur dans ce fichier
 
 export type RunState = 'ready' | 'playing' | 'interrupted' | 'dead' | 'ended';
 

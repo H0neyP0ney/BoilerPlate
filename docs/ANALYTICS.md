@@ -1,6 +1,8 @@
 # Analytics du comportement des joueurs (Poki)
 
-Le seul outil d'analytics disponible est `PokiSDK.measure(category, what, action)`, enveloppé par `poki.measure` / `poki.measureOnce` (`packages/engine/src/poki/poki.ts`). Les données se lisent dans « Poki for Developers ». Poki bloque les requêtes externes : pas de Google Analytics ni équivalent. Aucune donnée personnelle n'est envoyée, seulement des événements anonymes.
+> **Build Poki seulement.** Sur CrazyGames, `publisher.measure` est sans effet (le SDK n'a pas d'équivalent ; `capabilities.analytics` est faux) : seules les métriques automatiques de leur tableau de bord existent (parties, durée de session, rétention J1, conversion). Suite possible : `docs/PUBLISHERS.md` § CrazyGames.
+
+Le seul outil d'analytics disponible est `PokiSDK.measure(category, what, action)`, enveloppé par `poki.measure` / `poki.measureOnce` (`PokiPublisher` de `packages/engine/src/publisher/`, via `publisher.measure`, alias `poki`). Les données se lisent dans « Poki for Developers ». Poki bloque les requêtes externes : pas de Google Analytics ni équivalent. Aucune donnée personnelle n'est envoyée, seulement des événements anonymes.
 
 Règles du SDK (https://developers.poki.com/guide/game-events) :
 - `/` et `^` sont interdits dans les trois champs (nettoyés automatiquement).

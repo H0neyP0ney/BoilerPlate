@@ -1,7 +1,9 @@
 // @xiao/engine — briques réutilisables. Ce package ne doit JAMAIS importer un jeu.
 
-// Poki & démarrage
-export { poki } from './poki/poki';
+// Éditeur (Poki, CrazyGames…) & démarrage
+export { publisher, BasePublisher, type Publisher, type PublisherCapabilities } from './publisher';
+/** Ancien nom de `publisher` (alias conservé : le jeu s'appelait « poki » avant l'abstraction par éditeur). */
+export { publisher as poki } from './publisher';
 export { bootPokiGame, preventPageScroll, type BootOptions } from './core/bootstrap';
 export { RunFlow, type RunState } from './flow/RunFlow';
 

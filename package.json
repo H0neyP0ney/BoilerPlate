@@ -21,7 +21,10 @@
     "sim:bot": "npm run sim:bot -w @xiao/swarm-attack --",
     "sim:crowd": "npm run sim:crowd -w @xiao/swarm-attack --",
     "sim:recruit": "npm run sim:recruit -w @xiao/swarm-attack --",
-    "build:poki": "bash scripts/build-poki.sh"
+    "build:poki": "bash scripts/build-poki.sh",
+    "build:crazygames": "bash scripts/build-crazygames.sh",
+    "dev:crazygames": "npm run dev:crazygames -w @xiao/swarm-attack",
+    "zip:crazygames": "npm run zip:crazygames -w @xiao/swarm-attack"
   },
   "devDependencies": {
     "basic-ftp": "^6.2.1",

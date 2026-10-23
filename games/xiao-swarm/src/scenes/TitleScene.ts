@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { Button, recolorTexture } from '@xiao/engine';
+import { Button, publisher, recolorTexture } from '@xiao/engine';
 import { BLUES } from '../art/playerHue';
 import { PLAYER_HUE_SHIFT, SCENES } from '../config';
 import { hudOnTop } from './hudOnTop';
@@ -35,16 +35,18 @@ export class TitleScene extends Phaser.Scene {
     const w = Math.min(280, (width - 3 * gap) / 2); // 30 % plus petits qu'à l'origine (400 × 180)
     const h = TITLE_ROW.h; // 126 + 20 %
     const y = height * TITLE_ROW.y; // à 20 % du bas de l'écran
-    const solo = new Button(this, width / 2 - w / 2 - gap / 2, y, { label: t('solo'), image: 'ui_menu_yellow', width: w, height: h, pulse: true, onClick: () => this.go(SCENES.solo) });
-    const multi = new Button(this, width / 2 + w / 2 + gap / 2, y, { label: t('multiplayer'), variant: 'secondary', image: 'ui_menu_blue', width: w, height: h, onClick: () => this.go(SCENES.multiplayer) });
+    const withMulti = publisher.capabilities.multiplayer; // CrazyGames (solo seulement pour l'instant) : Solo seul, centré
+    const solo = new Button(this, withMulti ? width / 2 - w / 2 - gap / 2 : width / 2, y, { label: t('solo'), image: 'ui_menu_yellow', width: w, height: h, pulse: true, onClick: () => this.go(SCENES.solo) });
+    const multi = withMulti ? new Button(this, width / 2 + w / 2 + gap / 2, y, { label: t('multiplayer'), variant: 'secondary', image: 'ui_menu_blue', width: w, height: h, onClick: () => this.go(SCENES.multiplayer) }) : null;
     this.addHeads(solo, 1, w); // Solo : une tête de recrue
-    this.addHeads(multi, 4, w); // Multiplayer : quatre têtes, une par couleur de joueur
+    if (multi) this.addHeads(multi, 4, w); // Multiplayer : quatre têtes, une par couleur de joueur
     // même taille de police pour Solo et Multiplayer : celle du plus long libellé (réduite par `Button` pour tenir dans le bouton), calée sur l'image cible (×0,6, +15 % = ×0,69)
     const labelOf = (b: Button): Phaser.GameObjects.Text => b.list.find((o) => o instanceof Phaser.GameObjects.Text) as Phaser.GameObjects.Text;
-    const fontScale = Math.min(labelOf(solo).scale, labelOf(multi).scale) * 0.69;
+    const fontScale = Math.min(labelOf(solo).scale, multi ? labelOf(multi).scale : Infinity) * 0.69;
     labelOf(solo).setScale(fontScale);
-    labelOf(multi).setScale(fontScale);
-    this.objects.push(solo, multi);
+    if (multi) labelOf(multi).setScale(fontScale);
+    this.objects.push(solo);
+    if (multi) this.objects.push(multi);
     // Armory (arsenal) à gauche et Wardrobe (vestiaire) à droite, à 100 px au-dessus de Solo / Multiplayer (bas du coffre → haut du bouton)
     const side = (x: number, kind: ChestKind, scene: string): void => {
       this.objects.push(chestButton(this, x, kind, width, height, () => this.go(scene, true)));

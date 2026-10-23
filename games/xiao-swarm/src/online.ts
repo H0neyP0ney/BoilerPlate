@@ -1,4 +1,4 @@
-import { poki, DEV_TOOLS } from '@xiao/engine';
+import { poki, publisher, DEV_TOOLS } from '@xiao/engine';
 import { BOT_LEVEL_IDS, MAX_BOTS, type BotLevel } from './data/bots';
 import { startDifficulty } from './difficultyStart';
 import { settings } from './settings';
@@ -37,6 +37,7 @@ export class OnlineError extends Error {
  *   ?net=host&bot=2&botlevel=expert   (dev) l'hôte démarre avec 2 coéquipiers IA, niveau standard (défaut) ou expert
  */
 export function readOnlineRequest(): OnlineRequest | null {
+  if (!publisher.capabilities.multiplayer && !DEV_TOOLS) return null; // éditeur sans multi (CrazyGames) : ?net= / ?room= ignorés, sauf en dev
   const net = poki.getURLParam('net');
   const room = poki.getURLParam('room');
   if (net === 'host') return { kind: 'host', public: poki.getURLParam('public') !== '0', lobby: poki.getURLParam('lobby') !== '0' };

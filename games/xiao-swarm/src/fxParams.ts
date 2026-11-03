@@ -68,8 +68,10 @@ export const FX_DEFAULTS = {
    * Soldat empoisonné (`view/VenomFx.ts`) : 4 petites têtes de mort (fx_skull, teintées `color` / `colorLight`) qui montent en grossissant et s'effacent,
    * chacune avec un petit halo vert (fx_glow additif : `haloScale` × sa taille, `haloAlpha`), plus un glow vert sur le corps (`glowY` au-dessus du pied, `glowScale`, `glowAlpha`).
    * `spacing` = écart entre elles, `baseY` = départ, `rise` = montée (px), `skullScale` + `skullGrow` = taille au départ / gain, `speed` = cycles par seconde.
+   * Particules vertes lumineuses (fx_dot teinté `color` / `colorLight` / `partDark`, halo fx_glow additif `partGlowScale` × leur taille, `partGlowAlpha`) : une toutes les `partEvery` ms, sur ±`partSpread` px autour de `partY`,
+   * montée `partRiseMin`-`partRiseMax` px/s (accélération `partAccel`), dérive ±`partDrift`, vie `partLifeMin`-`partLifeMax` ms, taille `partScale` qui rétrécit à 0.
    */
-  venom: { spacing: 8, baseY: -20, rise: 28, skullScale: 0.45, skullGrow: 0.25, speed: 0.8, alpha: 0.95, haloScale: 0.35, haloAlpha: 0.55, glowY: -16, glowScale: 0.9, glowAlpha: 0.35, color: 0x3dff4e, colorLight: 0xb8ff9a },
+  venom: { spacing: 8, baseY: -20, rise: 28, skullScale: 0.45, skullGrow: 0.25, speed: 0.8, alpha: 0.95, haloScale: 0.35, haloAlpha: 0.55, glowY: -16, glowScale: 0.9, glowAlpha: 0.35, color: 0x3dff4e, colorLight: 0xb8ff9a, partDark: 0x16a82a, partEvery: 70, partSpread: 9, partY: -14, partRiseMin: 25, partRiseMax: 60, partDrift: 12, partAccel: -20, partLifeMin: 500, partLifeMax: 900, partScale: 0.4, partGlowScale: 1.6, partGlowAlpha: 0.5 },
   burn: { spacing: 9, baseY: -18, hop: 5, flameScale: 0.64, flameHeight: 1.06, flicker: 0.1, alpha: 0.8, flameColor: 0xff6a1a, flameColorMid: 0xffd24a, smokeY: -26, smokeRise: 27, smokeScale: 0.3, smokeGrow: 0.6, smokeSpeed: 0.9, smokeSpread: 4.5, smokeAlpha: 0.5, smokeColor: 0x000000 },
   /**
    * Montée de niveau, par soldat (`Fx.levelUpSoldier`) : colonne bleue CREUSE (un tube : parois translucides, ellipses haut et bas, rien à l'intérieur) de rayon `colR` et de hauteur `colH` qui monte de `colRise` px en

@@ -26,11 +26,11 @@ const WATER = {
    * le sol sur `fadeWidth` px ; `fade` = [part du fondu, opacité] de chaque palier, du sol vers la plage. Là où la côte est proche du bord
    * de la zone jouable, la plage déborde d'autant plus sur le sol.
    */
-  sandBlend: 0xc99a62,
-  white: 6,
-  whiteFade: 16,
-  ochre: 22,
-  fadeWidth: 75,
+  sandBlend: 0xc2683a,
+  white: 5,
+  whiteFade: 10,
+  ochre: 40,
+  fadeWidth: 60,
   fade: [[1, 0], [0.72, 0.18], [0.45, 0.45], [0.2, 0.75], [0, 1]] as [number, number][],
   /** Pas (px) entre deux points du rivage. */
   step: 16,
@@ -183,13 +183,15 @@ export class ShoreWater {
       const white = (o: ShorePoint): number => wet(o) - WATER.white;
       const whiteFrom = (o: ShorePoint): number => white(o) - WATER.whiteFade;
       const ochreFrom = (o: ShorePoint): number => whiteFrom(o) - WATER.ochre;
+      // le fondu (semi-transparent) reste sur le sol : là où la côte s'éloigne du bord, l'ocre plein comble l'écart (sinon l'eau transparaît)
+      const fadeFrom = (o: ShorePoint): number => Math.min(ochreFrom(o), 0);
       for (let k = 0; k < F.length - 1; k++) {
         // l'ocre se fond dans le sol : paliers d'opacité
         const [f0, a0] = F[k];
         const [f1, a1] = F[k + 1];
-        band(p, n, (o) => ochreFrom(o) - WATER.fadeWidth * f0, (o) => ochreFrom(o) - WATER.fadeWidth * f1, O, a0, O, a1);
+        band(p, n, (o) => fadeFrom(o) - WATER.fadeWidth * f0, (o) => fadeFrom(o) - WATER.fadeWidth * f1, O, a0, O, a1);
       }
-      band(p, n, ochreFrom, whiteFrom, O, 1, O, 1);
+      band(p, n, fadeFrom, whiteFrom, O, 1, O, 1);
       band(p, n, whiteFrom, white, O, 1, S, 1);
       band(p, n, white, wet, S, 1, S, 1);
       band(p, n, (o) => o.r - WATER.wetWidth, (o) => o.r, S, 1, WATER.wetSand, 1); // sable mouillé

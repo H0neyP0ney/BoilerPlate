@@ -21,16 +21,17 @@ const WATER = {
    */
   coast: { base: 34, min: 8, waves: [[900, 16], [350, 10], [140, 5]] as [number, number][], capes: 7, capeSize: 34, capeWidth: 140 },
   /**
-   * Le sable déborde sur le sol de `inset` px (± `insetWave`) et s'y fond en dégradé : la plage est surtout ocre (`sandBlend`, entre le sable
-   * et la terre), qui devient transparente vers le sol ; `fade` = [part du débord, opacité] de chaque palier, du sol vers la plage.
-   * Le sable clair n'est qu'une bande de `white` px (fondu de `whiteFade` px depuis l'ocre) juste avant le sable mouillé.
+   * Plage, mesurée depuis la côte vers l'intérieur (même largeur tout le long du rivage, elle en suit la forme) : sable mouillé (`wetWidth`),
+   * sable clair (`white`), fondu du sable clair vers l'ocre (`whiteFade`), ocre plein (`ochre`, teinte `sandBlend`), puis l'ocre se fond dans
+   * le sol sur `fadeWidth` px ; `fade` = [part du fondu, opacité] de chaque palier, du sol vers la plage. Là où la côte est proche du bord
+   * de la zone jouable, la plage déborde d'autant plus sur le sol.
    */
-  inset: 85,
-  insetWave: 25,
   sandBlend: 0xc99a62,
-  fade: [[1, 0], [0.75, 0.18], [0.5, 0.45], [0.28, 0.75], [0.1, 1]] as [number, number][],
   white: 6,
   whiteFade: 16,
+  ochre: 22,
+  fadeWidth: 75,
+  fade: [[1, 0], [0.72, 0.18], [0.45, 0.45], [0.2, 0.75], [0, 1]] as [number, number][],
   /** Pas (px) entre deux points du rivage. */
   step: 16,
   sand: 0xd2b07c,
@@ -53,8 +54,8 @@ const WATER = {
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Glint = { img: Phaser.GameObjects.Image; t: number; life: number };
-/** Point du rivage : point du bord de la zone jouable, normale vers le large, distance de la côte `r`, débord du sable `q`, abscisse `s` le long du bord. */
-type ShorePoint = { x: number; y: number; nx: number; ny: number; r: number; q: number; s: number; side: number };
+/** Point du rivage : point du bord de la zone jouable, normale vers le large, distance de la côte `r`, abscisse `s` le long du bord. */
+type ShorePoint = { x: number; y: number; nx: number; ny: number; r: number; s: number; side: number };
 
 /** Générateur seedé : la côte est la même à chaque partie et chez tous les joueurs (pas de `Math.random`). */
 function seeded(seed: number): () => number {
@@ -132,11 +133,6 @@ export class ShoreWater {
   /** Points du rivage, dans l'ordre du tour (haut, droite, bas, gauche), avec un arc de normales à chaque coin. */
   private buildShore(): void {
     const b = this.island;
-    const P = this.perimeter;
-    const k = Math.max(1, Math.round(P / 200));
-    const k2 = Math.max(1, Math.round(P / 520));
-    const insetAt = (s: number): number =>
-      WATER.inset + WATER.insetWave * (0.6 * Math.sin((s / P) * Math.PI * 2 * k + 1.3) + 0.4 * Math.sin((s / P) * Math.PI * 2 * k2 + 4.1));
     const corners = [
       { x: b.x, y: b.y, dx: 1, dy: 0, len: b.w, a0: -Math.PI },
       { x: b.x + b.w, y: b.y, dx: 0, dy: 1, len: b.h, a0: -Math.PI / 2 },
@@ -147,16 +143,15 @@ export class ShoreWater {
     for (let side = 0; side < 4; side++) {
       const c = corners[side];
       const r = this.coastAt(s0);
-      const q = insetAt(s0);
       for (let i = 0; i <= 6; i++) {
         const a = c.a0 + (i / 6) * (Math.PI / 2); // coin arrondi : la normale tourne d'un quart de tour
-        this.shore.push({ x: c.x, y: c.y, nx: Math.cos(a), ny: Math.sin(a), r, q, s: s0, side });
+        this.shore.push({ x: c.x, y: c.y, nx: Math.cos(a), ny: Math.sin(a), r, s: s0, side });
       }
       const n = Math.max(1, Math.round(c.len / WATER.step));
       for (let i = 1; i < n; i++) {
         const s = s0 + (i / n) * c.len;
         // normale du côté = direction du côté tournée d'un quart de tour vers l'extérieur
-        this.shore.push({ x: c.x + c.dx * (s - s0), y: c.y + c.dy * (s - s0), nx: c.dy, ny: -c.dx, r: this.coastAt(s), q: insetAt(s), s, side });
+        this.shore.push({ x: c.x + c.dx * (s - s0), y: c.y + c.dy * (s - s0), nx: c.dy, ny: -c.dx, r: this.coastAt(s), s, side });
       }
       s0 += c.len;
     }
@@ -183,19 +178,20 @@ export class ShoreWater {
       const n = pts[(i + 1) % pts.length];
       const F = WATER.fade;
       const O = WATER.sandBlend;
+      // distances depuis le bord de la zone jouable, toutes calées sur la côte (o.r)
+      const wet = (o: ShorePoint): number => o.r - WATER.wetWidth;
+      const white = (o: ShorePoint): number => wet(o) - WATER.white;
+      const whiteFrom = (o: ShorePoint): number => white(o) - WATER.whiteFade;
+      const ochreFrom = (o: ShorePoint): number => whiteFrom(o) - WATER.ochre;
       for (let k = 0; k < F.length - 1; k++) {
         // l'ocre se fond dans le sol : paliers d'opacité
         const [f0, a0] = F[k];
         const [f1, a1] = F[k + 1];
-        band(p, n, (o) => -o.q * f0, (o) => -o.q * f1, O, a0, O, a1);
+        band(p, n, (o) => ochreFrom(o) - WATER.fadeWidth * f0, (o) => ochreFrom(o) - WATER.fadeWidth * f1, O, a0, O, a1);
       }
-      // la plage reste ocre jusqu'à la bande de sable clair, juste avant le sable mouillé (jamais avant le début de la plage)
-      const inner = (o: ShorePoint): number => -o.q * F[F.length - 1][0];
-      const white = (o: ShorePoint): number => Math.max(inner(o), o.r - WATER.wetWidth - WATER.white);
-      const whiteFrom = (o: ShorePoint): number => Math.max(inner(o), white(o) - WATER.whiteFade);
-      band(p, n, inner, whiteFrom, O, 1, O, 1);
+      band(p, n, ochreFrom, whiteFrom, O, 1, O, 1);
       band(p, n, whiteFrom, white, O, 1, S, 1);
-      band(p, n, white, (o) => o.r - WATER.wetWidth, S, 1, S, 1);
+      band(p, n, white, wet, S, 1, S, 1);
       band(p, n, (o) => o.r - WATER.wetWidth, (o) => o.r, S, 1, WATER.wetSand, 1); // sable mouillé
       band(p, n, (o) => o.r, (o) => o.r + WATER.shallow, WATER.shallowColor, WATER.shallowAlpha, WATER.shallowColor, 0); // haut-fond
     }
@@ -208,7 +204,7 @@ export class ShoreWater {
     const t = timeMs / 1000;
     const b = this.island;
     const reach = WATER.coast.base + WATER.coast.capeSize * 1.4 + WATER.shallow + WATER.waveFrom; // plus loin, aucune trace du rivage
-    const inset = WATER.inset + WATER.insetWave;
+    const inset = WATER.wetWidth + WATER.white + WATER.whiteFade + WATER.ochre + WATER.fadeWidth - WATER.coast.min; // débord maximal de la plage sur le sol
     // Côtés à l'écran (0 haut, 1 droite, 2 bas, 3 gauche) ; aucun : la caméra est au milieu de l'île, on ne dessine rien.
     const vis = [view.y < b.y + inset, view.right > b.x + b.w - inset, view.bottom > b.y + b.h - inset, view.x < b.x + inset];
     const seen = vis.some((v) => v);

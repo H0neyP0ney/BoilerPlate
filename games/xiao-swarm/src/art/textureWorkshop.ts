@@ -5,6 +5,7 @@ import { LATE_ASSETS, LATE_B_ASSETS } from '../assets/manifest';
 import { proceduralKey, makeAlienTextures } from './aliens';
 import { makeRecruitTextures } from './recruits';
 import { makeFxTextures } from './fx';
+import { makeWaterTextures } from './water';
 import { makeSoldierTextures } from './soldiers';
 import { declareGlobeTextures } from './upgradeOrbs';
 import { declareUpgradeCardTextures } from './cardTextures';
@@ -73,6 +74,7 @@ export function setupTextureWorkshop(scene: Phaser.Scene, loaded: readonly Asset
     makeSoldierTextures(scene);
     makeAlienTextures(scene);
     makeFxTextures(scene);
+    makeWaterTextures(scene);
   }, priority, skip);
   declareGlobeTextures(f, scene, priority);
   declareUpgradeCardTextures(f, scene, priority);

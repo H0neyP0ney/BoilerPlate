@@ -4,6 +4,7 @@ import { DEPTH, VISUAL } from '../config';
 import type { MapDef, PlacedObstacle } from '../data/maps';
 import { OBSTACLES } from '../data/obstacles';
 import { buildGround, drawGroundChunk, type GroundFeature } from '../art/ground';
+import { ShoreWater } from './ShoreWater';
 
 /**
  * 2048 px : au plus 2×2 morceaux visibles à l'écran. Important : au-delà de ~5
@@ -21,7 +22,7 @@ const GROUND_TEXTURE = 'ground_tile';
 
 /**
  * Affichage de la carte : sol en texture répétée sur la zone jouable (un seul TileSprite, quelle que soit
- * la taille), entouré de lave animée (la bordure infranchissable) ; à défaut de texture fournie, repli sur le sol
+ * la taille), entouré d'eau animée (la bordure infranchissable, `ShoreWater`) ; à défaut de texture fournie, repli sur le sol
  * procédural découpé en morceaux de 2048 px créés/détruits autour de la caméra. Décor haut (obstacles
  * éventuels) en sprites triés en profondeur.
  */
@@ -31,6 +32,7 @@ export class ArenaView {
   private readonly tiled: boolean;
   private first = true;
   private ground?: Phaser.GameObjects.TileSprite;
+  private water?: ShoreWater;
   /** Taches sombres et leur échelle (largeur et échelle Y de la variante, vue Obstacles) ; opacité : VISUAL.stainAlpha (config.ts). */
   private readonly stains: { img: Phaser.GameObjects.Image }[] = [];
 
@@ -40,21 +42,11 @@ export class ArenaView {
   ) {
     this.tiled = scene.textures.exists(GROUND_TEXTURE);
     if (this.tiled) {
-      // Île carrée flottant dans le noir : sol seulement dans la zone jouable (bords = `Arena.bounds`), falaise dessous.
+      // Île carrée entourée d'eau animée : sol seulement dans la zone jouable (bords = `Arena.bounds`), côte de sable et écume autour.
       const b = { x: map.border, y: map.border, w: map.width - 2 * map.border, h: map.height - 2 * map.border };
-      scene.cameras.main.setBackgroundColor(0x000000);
-      const cliff = scene.add.graphics().setDepth(DEPTH.ground - 0.5);
-      cliff.fillStyle(0x140d0c, 1).fillRoundedRect(b.x - 6, b.y + 10, b.w + 12, b.h + 64, 26); // face de la falaise
-      cliff.fillStyle(0x2b1c16, 1).fillRoundedRect(b.x - 6, b.y + 10, b.w + 12, b.h + 34, 22);
-      cliff.fillStyle(0x3d2a20, 1).fillRoundedRect(b.x - 6, b.y + 10, b.w + 12, b.h + 14, 18);
+      this.water = new ShoreWater(scene, b);
       this.ground = scene.add.tileSprite(b.x, b.y, b.w, b.h, GROUND_TEXTURE).setOrigin(0).setDepth(DEPTH.ground);
-      scene.add
-        .graphics()
-        .setDepth(DEPTH.ground + 0.5)
-        .lineStyle(10, 0xb58a66, 0.35)
-        .strokeRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4)
-        .lineStyle(4, 0x1a0f0b, 0.9)
-        .strokeRect(b.x, b.y, b.w, b.h);
+      scene.add.graphics().setDepth(DEPTH.ground + 0.5).lineStyle(8, 0x3a2a1c, 0.25).strokeRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4); // terre mouillée au bord
     }
     this.features = this.tiled ? [] : buildGround(map);
     this.addDecor();
@@ -63,6 +55,7 @@ export class ArenaView {
   /** À appeler chaque frame avec la zone visible de la caméra. */
   update(view: Phaser.Geom.Rectangle): void {
     this.ground?.setTileScale(VISUAL.groundScale);
+    this.water?.update(view, this.scene.time.now);
     for (const s of this.stains) s.img.setAlpha(VISUAL.stainAlpha);
     if (this.tiled) return;
     const x0 = Math.max(0, Math.floor((view.x - PRELOAD) / CHUNK));

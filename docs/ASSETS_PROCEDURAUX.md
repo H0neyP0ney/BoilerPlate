@@ -41,6 +41,14 @@ Les recolorations au lancement (soldats et tête de recrue de chaque joueur) ne 
 | `fx_stun` | tourbillon au-dessus d'un soldat étourdi | `art/fx.ts` |
 | `alien_iceblock`, `alien_iceblock_cracks_<étage>` | glaçon d'un soldat gelé et ses fissures | `art/aliens.ts` |
 
+### Eau autour de l'île (branche `Water`, 03/11)
+
+| Clé | Ce que c'est | Fichier |
+|---|---|---|
+| `water_tile` | fond d'eau turquoise qui se raccorde (256 px), nappes et vaguelettes | `art/water.ts` |
+| `water_caustic` | reflets clairs en lignes courbes, affichés en additif par-dessus le fond | `art/water.ts` |
+| `water_foam` | bande d'écume du rivage (256 × 48, se raccorde en largeur) | `art/water.ts` |
+
 ### Interface
 
 | Clé | Ce que c'est | Fichier |
@@ -70,6 +78,7 @@ Liste des principales (pas de texture : les remplacer par des images demande du 
 - **Télégraphes** des attaques d'aliens : zones rouges de charge, de saut, de pics, de stalactites, murs en jaune (`view/telegraph.ts`, `view/WorldView.ts`).
 - **Au sol** : globes de soin et de stase (dômes, `drawField`), ronds sous les globes au sol (`drawPickupSpot`), zones de réanimation en coop.
 - **Effets** : arcs électriques du chargeur et des soldats étourdis (`view/ElectricFx.ts`), flamme et ombre de la fusée de fin (`view/Ending.ts`), déformation des ondes de choc (`view/ShockDistort.ts`).
+- **Eau** (`view/ShoreWater.ts`) : haut-fond clair (anneaux), bord de sable sous le sol, éclats de lumière (`fx_dot` allongé) ; tracés une fois, sauf les éclats.
 - **HUD** : flèches roses vers les globes d'upgrade hors champ (`scenes/HudScene.ts`).
 - **Menus** : boutons des écrans Pause, Options, Hotkeys et Game Over (`Button` de l'engine : rectangles arrondis dessinés), joystick virtuel sur téléphone (`VirtualJoystick` de l'engine).
 - **Repli** : globe d'upgrade dessiné si son image manque (`view/LootViews.ts`).

@@ -3,12 +3,10 @@ import { canvasTexture } from '@xiao/engine';
 
 /**
  * Eau autour de l'île (PROVISOIRE, dessinée par le code ; à remplacer par de vraies textures qui se raccordent) :
- * fond d'eau, voile de reflets clairs (caustiques) et bande d'écume du rivage. Affichées par `view/ArenaView.ts`.
- * Les deux premières sont carrées et se raccordent dans les deux sens, l'écume se raccorde en largeur.
+ * fond d'eau et voile de reflets clairs (caustiques), carrés, qui se raccordent dans les deux sens. Affichées par `view/ShoreWater.ts`
+ * (la plage, l'écume et les vagues y sont tracées par le code).
  */
 export const WATER_TILE = 256;
-export const FOAM_W = 256;
-export const FOAM_H = 48;
 
 /** Générateur seedé : mêmes textures à chaque lancement (pas de `Math.random`). */
 function seeded(seed: number): () => number {
@@ -88,28 +86,6 @@ export function makeWaterTextures(scene: Phaser.Scene): void {
         }
         ctx.stroke();
       });
-    }
-  });
-  // Écume du rivage : blanche et dense en BAS (posée contre la côte), qui se dissout vers le haut (le large), bord festonné de bulles.
-  canvasTexture(scene, 'water_foam', FOAM_W, FOAM_H, (ctx) => {
-    const rnd = seeded(0xf0a3);
-    const g = ctx.createLinearGradient(0, 0, 0, FOAM_H);
-    g.addColorStop(0, 'rgba(255,255,255,0)');
-    g.addColorStop(0.55, 'rgba(235,250,255,0.35)');
-    g.addColorStop(0.85, 'rgba(255,255,255,0.85)');
-    g.addColorStop(1, 'rgba(255,255,255,0.95)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, FOAM_W, FOAM_H);
-    for (let i = 0; i < 70; i++) {
-      const x = rnd() * FOAM_W;
-      const y = FOAM_H * (0.25 + rnd() * 0.6);
-      const r = 1.5 + rnd() * 4.5;
-      ctx.fillStyle = `rgba(255,255,255,${0.3 + rnd() * 0.5})`;
-      for (const dx of [-FOAM_W, 0, FOAM_W]) {
-        ctx.beginPath();
-        ctx.arc(x + dx, y, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
   });
 }

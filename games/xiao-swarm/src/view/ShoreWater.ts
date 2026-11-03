@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { DEPTH } from '../config';
-import { FOAM_H, WATER_TILE } from '../art/water';
+import { WATER_TILE } from '../art/water';
 
 /** Réglages de l'eau autour de l'île (affichage seulement). */
 const WATER = {
@@ -15,13 +15,25 @@ const WATER = {
   /** Opacité du voile de reflets (additif) et amplitude de son « souffle ». */
   causticAlpha: 0.13,
   causticPulse: 0.04,
-  /** Haut-fond clair autour de l'île : largeur (px) et opacité au contact de la côte. */
-  shallow: 90,
+  /**
+   * Côte : distance (px) entre le bord de la zone jouable et l'eau, qui varie le long du rivage (`base` ± ondulations, plus quelques
+   * avancées de sable `capes`), jamais moins de `min` : la squad, bloquée au bord de la zone jouable, ne marche jamais dans l'eau.
+   */
+  coast: { base: 34, min: 8, waves: [[900, 16], [350, 10], [140, 5]] as [number, number][], capes: 7, capeSize: 34, capeWidth: 140 },
+  /** Le sable déborde sur le sol de `inset` px (± `insetWave`) et s'y fond en dégradé. */
+  inset: 26,
+  insetWave: 10,
+  /** Pas (px) entre deux points du rivage. */
+  step: 16,
+  sand: 0xd2b07c,
+  wetSand: 0x9b7a52,
+  wetWidth: 9,
+  /** Haut-fond clair au-delà de la côte : largeur (px) et opacité au contact. */
+  shallow: 100,
+  shallowColor: 0x7fd8e0,
   shallowAlpha: 0.55,
-  /** Bord de sable sous le sol (px au-delà de la zone jouable). */
-  sand: 16,
   /** Écume collée à la côte : épaisseur (px), période du souffle (s). */
-  foam: 34,
+  foam: 7,
   foamPeriod: 3.2,
   /** Vague qui arrive : part du large (`waveFrom` px) jusqu'à la côte en `wavePeriod` s, en s'effaçant au contact. */
   waveFrom: 70,
@@ -33,19 +45,35 @@ const WATER = {
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Glint = { img: Phaser.GameObjects.Image; t: number; life: number };
+/** Point du rivage : point du bord de la zone jouable, normale vers le large, distance de la côte `r`, débord du sable `q`, abscisse `s` le long du bord. */
+type ShorePoint = { x: number; y: number; nx: number; ny: number; r: number; q: number; s: number; side: number };
+
+/** Générateur seedé : la côte est la même à chaque partie et chez tous les joueurs (pas de `Math.random`). */
+function seeded(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
 
 /**
  * Eau animée autour de l'île (bord infranchissable de la carte) : rien dans la simulation ni le réseau.
- * Coût : deux TileSprite à la taille de l'écran (fond + reflets, cachés quand aucune eau n'est visible),
- * 8 bandes d'écume (4 côtés × écume collée + vague qui arrive), quelques éclats et deux Graphics fixes.
- * Textures provisoires : `art/water.ts`.
+ * La zone jouable reste un rectangle ; seule la côte dessinée, juste au-delà, est irrégulière (plage de largeur variable).
+ * Coût : deux TileSprite à la taille de l'écran (fond + reflets), 4 Graphics fixes (plage et haut-fond, un par côté, affichés
+ * seulement quand ce côté est à l'écran), un Graphics redessiné à chaque image pour l'écume et la vague (seulement la partie
+ * visible du rivage) et quelques éclats ; tout est caché quand aucune eau n'est visible. Textures provisoires : `art/water.ts`.
  */
 export class ShoreWater {
   private readonly water: Phaser.GameObjects.TileSprite;
   private readonly caustic: Phaser.GameObjects.TileSprite;
-  private readonly foam: Phaser.GameObjects.TileSprite[] = [];
-  private readonly waves: Phaser.GameObjects.TileSprite[] = [];
+  private readonly beaches: Phaser.GameObjects.Graphics[] = [];
+  private readonly surf: Phaser.GameObjects.Graphics;
   private readonly glints: Glint[] = [];
+  private readonly shore: ShorePoint[] = [];
+  private readonly perimeter: number;
+  private readonly coastAt: (s: number) => number;
+  private readonly run: Phaser.Math.Vector2[] = [];
   private lastMs = -1;
 
   constructor(
@@ -53,6 +81,10 @@ export class ShoreWater {
     private readonly island: Rect,
   ) {
     const b = island;
+    this.perimeter = 2 * (b.w + b.h);
+    this.coastAt = this.makeCoast();
+    this.buildShore();
+
     scene.cameras.main.setBackgroundColor(0x2b86ad); // même bleu que le fond d'eau : rien de noir si la texture manque
     this.water = scene.add.tileSprite(0, 0, 16, 16, 'water_tile').setOrigin(0).setDepth(DEPTH.ground - 3).setTileScale(WATER.scale);
     this.caustic = scene.add
@@ -61,32 +93,8 @@ export class ShoreWater {
       .setDepth(DEPTH.ground - 2.9)
       .setTileScale(WATER.causticScale)
       .setBlendMode(Phaser.BlendModes.ADD);
-
-    // Haut-fond : anneaux clairs de plus en plus transparents vers le large (dessinés une fois).
-    const shallow = scene.add.graphics().setDepth(DEPTH.ground - 2.8);
-    const rings = 9;
-    const step = WATER.shallow / rings;
-    for (let i = 0; i < rings; i++) {
-      const d = i * step + step / 2;
-      shallow.lineStyle(step + 1, 0x7fd8e0, WATER.shallowAlpha * (1 - i / rings) ** 1.6);
-      shallow.strokeRoundedRect(b.x - d, b.y - d, b.w + 2 * d, b.h + 2 * d, Math.min(d + 8, 60));
-    }
-
-    // Écume collée à la côte et vague qui arrive : une bande par côté, son bord blanc (bas de la texture) tourné vers l'île.
-    for (let side = 0; side < 4; side++) {
-      const len = (side % 2 === 0 ? b.w : b.h) + 2 * WATER.foam;
-      this.foam.push(this.strip(len, side, DEPTH.ground - 2.5));
-      this.waves.push(this.strip(len, side, DEPTH.ground - 2.6));
-    }
-
-    // Bord de sable sous le sol : la côte, entre l'écume et la terre.
-    scene.add
-      .graphics()
-      .setDepth(DEPTH.ground - 0.5)
-      .fillStyle(0xc9a877, 1)
-      .fillRoundedRect(b.x - WATER.sand, b.y - WATER.sand, b.w + 2 * WATER.sand, b.h + 2 * WATER.sand, WATER.sand + 6)
-      .fillStyle(0x9c7f58, 1)
-      .fillRoundedRect(b.x - WATER.sand / 2, b.y - WATER.sand / 2, b.w + WATER.sand, b.h + WATER.sand, WATER.sand);
+    for (let side = 0; side < 4; side++) this.beaches.push(this.drawBeach(side));
+    this.surf = scene.add.graphics().setDepth(DEPTH.ground + 0.35);
 
     for (let i = 0; i < WATER.glints; i++) {
       const img = scene.add.image(0, 0, 'fx_dot').setBlendMode(Phaser.BlendModes.ADD).setDepth(DEPTH.ground - 2.4).setVisible(false);
@@ -94,24 +102,81 @@ export class ShoreWater {
     }
   }
 
-  /** Bande d'écume du côté `side` (0 haut, 1 droite, 2 bas, 3 gauche). */
-  private strip(len: number, side: number, depth: number): Phaser.GameObjects.TileSprite {
-    return this.scene.add
-      .tileSprite(0, 0, len, FOAM_H, 'water_foam')
-      .setOrigin(0.5, 1)
-      .setRotation((side * Math.PI) / 2)
-      .setDepth(depth);
+  /** Distance de la côte selon l'abscisse `s` le long du bord : ondulations périodiques sur tout le tour, plus quelques avancées de sable. */
+  private makeCoast(): (s: number) => number {
+    const P = this.perimeter;
+    const C = WATER.coast;
+    const rnd = seeded(0x5e0a57);
+    const waves = C.waves.map(([len, amp]) => ({ k: Math.max(1, Math.round(P / len)), amp, ph: rnd() * Math.PI * 2 }));
+    const capes = Array.from({ length: C.capes }, () => ({ at: rnd() * P, size: C.capeSize * (0.6 + rnd() * 0.8), width: C.capeWidth * (0.6 + rnd() * 0.8) }));
+    return (s) => {
+      let r = C.base;
+      for (const w of waves) r += w.amp * Math.sin((s / P) * Math.PI * 2 * w.k + w.ph);
+      for (const c of capes) {
+        let d = Math.abs(s - c.at);
+        d = Math.min(d, P - d); // le tour se referme
+        r += c.size * Math.exp(-((d / c.width) ** 2));
+      }
+      return Math.max(C.min, r);
+    };
   }
 
-  /** Pose une bande du côté `side` à `d` px de la côte, vers le large. */
-  private place(s: Phaser.GameObjects.TileSprite, side: number, d: number): void {
+  /** Points du rivage, dans l'ordre du tour (haut, droite, bas, gauche), avec un arc de normales à chaque coin. */
+  private buildShore(): void {
     const b = this.island;
-    const cx = b.x + b.w / 2;
-    const cy = b.y + b.h / 2;
-    if (side === 0) s.setPosition(cx, b.y - d);
-    else if (side === 1) s.setPosition(b.x + b.w + d, cy);
-    else if (side === 2) s.setPosition(cx, b.y + b.h + d);
-    else s.setPosition(b.x - d, cy);
+    const P = this.perimeter;
+    const k = Math.max(1, Math.round(P / 200));
+    const insetAt = (s: number): number => WATER.inset + WATER.insetWave * Math.sin((s / P) * Math.PI * 2 * k + 1.3);
+    const corners = [
+      { x: b.x, y: b.y, dx: 1, dy: 0, len: b.w, a0: -Math.PI },
+      { x: b.x + b.w, y: b.y, dx: 0, dy: 1, len: b.h, a0: -Math.PI / 2 },
+      { x: b.x + b.w, y: b.y + b.h, dx: -1, dy: 0, len: b.w, a0: 0 },
+      { x: b.x, y: b.y + b.h, dx: 0, dy: -1, len: b.h, a0: Math.PI / 2 },
+    ];
+    let s0 = 0;
+    for (let side = 0; side < 4; side++) {
+      const c = corners[side];
+      const r = this.coastAt(s0);
+      const q = insetAt(s0);
+      for (let i = 0; i <= 6; i++) {
+        const a = c.a0 + (i / 6) * (Math.PI / 2); // coin arrondi : la normale tourne d'un quart de tour
+        this.shore.push({ x: c.x, y: c.y, nx: Math.cos(a), ny: Math.sin(a), r, q, s: s0, side });
+      }
+      const n = Math.max(1, Math.round(c.len / WATER.step));
+      for (let i = 1; i < n; i++) {
+        const s = s0 + (i / n) * c.len;
+        // normale du côté = direction du côté tournée d'un quart de tour vers l'extérieur
+        this.shore.push({ x: c.x + c.dx * (s - s0), y: c.y + c.dy * (s - s0), nx: c.dy, ny: -c.dx, r: this.coastAt(s), q: insetAt(s), s, side });
+      }
+      s0 += c.len;
+    }
+  }
+
+  /** Plage (sable qui se fond dans le sol, sable mouillé au bord de l'eau) et haut-fond d'un côté, tracés une fois en triangles dégradés. */
+  private drawBeach(side: number): Phaser.GameObjects.Graphics {
+    const g = this.scene.add.graphics().setDepth(DEPTH.ground + 0.3);
+    const pts = this.shore;
+    const at = (p: ShorePoint, d: number): [number, number] => [p.x + p.nx * d, p.y + p.ny * d];
+    /** Bande entre les distances d0 et d1 du bord, couleur / opacité c0, a0 côté d0 et c1, a1 côté d1. */
+    const band = (p: ShorePoint, n: ShorePoint, d0: (p: ShorePoint) => number, d1: (p: ShorePoint) => number, c0: number, a0: number, c1: number, a1: number): void => {
+      const [ax, ay] = at(p, d0(p));
+      const [bx, by] = at(n, d0(n));
+      const [cx, cy] = at(p, d1(p));
+      const [dx, dy] = at(n, d1(n));
+      g.fillGradientStyle(c0, c0, c1, c1, a0, a0, a1, a1).fillTriangle(ax, ay, bx, by, cx, cy);
+      g.fillGradientStyle(c0, c1, c1, c1, a0, a1, a1, a1).fillTriangle(bx, by, dx, dy, cx, cy);
+    };
+    const S = WATER.sand;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.side !== side) continue;
+      const n = pts[(i + 1) % pts.length];
+      band(p, n, (o) => -o.q, (o) => -o.q * 0.35, S, 0, S, 1); // le sable se fond dans le sol
+      band(p, n, (o) => -o.q * 0.35, (o) => o.r - WATER.wetWidth, S, 1, S, 1);
+      band(p, n, (o) => o.r - WATER.wetWidth, (o) => o.r, S, 1, WATER.wetSand, 1); // sable mouillé
+      band(p, n, (o) => o.r, (o) => o.r + WATER.shallow, WATER.shallowColor, WATER.shallowAlpha, WATER.shallowColor, 0); // haut-fond
+    }
+    return g;
   }
 
   update(view: Phaser.Geom.Rectangle, timeMs: number): void {
@@ -119,13 +184,15 @@ export class ShoreWater {
     this.lastMs = timeMs;
     const t = timeMs / 1000;
     const b = this.island;
-    // Aucune eau à l'écran (caméra au milieu de l'île) : on ne dessine rien.
-    const margin = WATER.shallow + WATER.waveFrom + FOAM_H;
-    const seen = view.x < b.x + margin || view.y < b.y + margin || view.right > b.x + b.w - margin || view.bottom > b.y + b.h - margin;
+    const reach = WATER.coast.base + WATER.coast.capeSize * 1.4 + WATER.shallow + WATER.waveFrom; // plus loin, aucune trace du rivage
+    const inset = WATER.inset + WATER.insetWave;
+    // Côtés à l'écran (0 haut, 1 droite, 2 bas, 3 gauche) ; aucun : la caméra est au milieu de l'île, on ne dessine rien.
+    const vis = [view.y < b.y + inset, view.right > b.x + b.w - inset, view.bottom > b.y + b.h - inset, view.x < b.x + inset];
+    const seen = vis.some((v) => v);
     this.water.setVisible(seen);
     this.caustic.setVisible(seen);
-    for (const s of this.foam) s.setVisible(seen);
-    for (const s of this.waves) s.setVisible(seen);
+    this.surf.clear().setVisible(seen);
+    for (let side = 0; side < 4; side++) this.beaches[side].setVisible(vis[side] || vis[(side + 3) % 4]); // un coin est tracé avec le côté qui le suit
     if (!seen) {
       for (const g of this.glints) g.img.setVisible(false);
       return;
@@ -138,21 +205,40 @@ export class ShoreWater {
     this.caustic.setTilePosition(t * WATER.causticX, t * WATER.causticY);
     this.caustic.setAlpha(WATER.causticAlpha + WATER.causticPulse * Math.sin(t * 1.3));
 
-    // Écume collée : elle respire (épaisseur et opacité) ; vague : arrive du large en s'effaçant au contact.
+    // Écume collée à la côte (elle respire et ondule) et vague qui arrive du large en s'effaçant au contact.
     const breath = 0.5 + 0.5 * Math.sin((t / WATER.foamPeriod) * Math.PI * 2);
     const p = (t / WATER.wavePeriod) % 1;
-    for (let side = 0; side < 4; side++) {
-      const foam = this.foam[side];
-      this.place(foam, side, -4);
-      foam.setScale(1, (WATER.foam / FOAM_H) * (0.8 + 0.35 * breath)).setAlpha(0.65 + 0.3 * breath);
-      foam.setTilePosition(t * (side % 2 ? 4 : -4), 0);
-      const wave = this.waves[side];
-      this.place(wave, side, WATER.waveFrom * (1 - p));
-      wave.setScale(1, (WATER.foam / FOAM_H) * 0.7).setAlpha(Math.sin(p * Math.PI) * 0.55);
-      wave.setTilePosition(t * (side % 2 ? -7 : 7) + 90, 0);
-    }
+    const margin = reach;
+    const near = (o: ShorePoint): boolean =>
+      o.x > view.x - margin && o.x < view.right + margin && o.y > view.y - margin && o.y < view.bottom + margin;
+    this.strokeShore(near, (o) => o.r + 2 + 2 * Math.sin(o.s / 37 + t * 2.1), WATER.foam * (0.7 + 0.6 * breath), 0xffffff, 0.55 + 0.35 * breath);
+    this.strokeShore(near, (o) => o.r + WATER.waveFrom * (1 - p) + 3 * Math.sin(o.s / 53 - t * 1.7), 4, 0xeafaff, Math.sin(p * Math.PI) * 0.6);
 
     this.updateGlints(view, dt);
+  }
+
+  /** Trace une ligne qui suit le rivage à la distance `d` du bord, seulement sur les morceaux proches de l'écran. */
+  private strokeShore(near: (o: ShorePoint) => boolean, d: (o: ShorePoint) => number, width: number, color: number, alpha: number): void {
+    if (alpha <= 0.01) return;
+    const g = this.surf.lineStyle(width, color, alpha);
+    const pts = this.shore;
+    let n = 0;
+    const flush = (): void => {
+      if (n > 1) g.strokePoints(this.run.slice(0, n));
+      n = 0;
+    };
+    for (let i = 0; i <= pts.length; i++) {
+      const o = pts[i % pts.length];
+      if (!near(o)) {
+        flush();
+        continue;
+      }
+      const v = this.run[n] ?? (this.run[n] = new Phaser.Math.Vector2());
+      const k = d(o);
+      v.set(o.x + o.nx * k, o.y + o.ny * k);
+      n++;
+    }
+    flush();
   }
 
   /** Étend `s` sur toute la vue, aligné sur la période `period` de sa texture (pas de glissement quand la caméra bouge). */
@@ -165,10 +251,24 @@ export class ShoreWater {
     if (s.width !== w || s.height !== h) s.setSize(w, h);
   }
 
+  /** Vrai si (x, y) est sur l'île ou sa plage : à moins de la distance de la côte (+ marge) du bord de la zone jouable. */
+  private onLand(x: number, y: number): boolean {
+    const b = this.island;
+    const cx = Math.min(Math.max(x, b.x), b.x + b.w);
+    const cy = Math.min(Math.max(y, b.y), b.y + b.h);
+    const dist = Math.hypot(x - cx, y - cy);
+    if (dist === 0) return true;
+    // abscisse du point du bord le plus proche, dans l'ordre du tour (haut, droite, bas, gauche)
+    let s: number;
+    if (cy === b.y && cx < b.x + b.w) s = cx - b.x;
+    else if (cx === b.x + b.w && cy < b.y + b.h) s = b.w + (cy - b.y);
+    else if (cy === b.y + b.h && cx > b.x) s = b.w + b.h + (b.x + b.w - cx);
+    else s = 2 * b.w + b.h + (b.y + b.h - cy);
+    return dist < this.coastAt(s) + WATER.foam + 4;
+  }
+
   /** Éclats : petits reflets allongés qui apparaissent et s'éteignent, toujours sur l'eau visible. */
   private updateGlints(view: Phaser.Geom.Rectangle, dt: number): void {
-    const b = this.island;
-    const pad = WATER.sand + 6;
     for (const g of this.glints) {
       g.t += dt / Math.max(g.life, 0.01);
       if (g.t >= 1) {
@@ -178,7 +278,7 @@ export class ShoreWater {
         for (let k = 0; k < 4 && !placed; k++) {
           const x = view.x + Math.random() * view.width;
           const y = view.y + Math.random() * view.height;
-          if (x > b.x - pad && x < b.x + b.w + pad && y > b.y - pad && y < b.y + b.h + pad) continue; // sur l'île
+          if (this.onLand(x, y)) continue;
           const s = 0.5 + Math.random() * 0.5;
           g.img.setPosition(x, y).setScale(s * 1.3, s * 0.45);
           placed = true;

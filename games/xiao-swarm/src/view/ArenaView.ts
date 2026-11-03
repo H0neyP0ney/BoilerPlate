@@ -42,11 +42,10 @@ export class ArenaView {
   ) {
     this.tiled = scene.textures.exists(GROUND_TEXTURE);
     if (this.tiled) {
-      // Île carrée entourée d'eau animée : sol seulement dans la zone jouable (bords = `Arena.bounds`), côte de sable et écume autour.
+      // Île carrée entourée d'eau animée : sol seulement dans la zone jouable (bords = `Arena.bounds`), côte irrégulière (plage, écume) juste au-delà.
       const b = { x: map.border, y: map.border, w: map.width - 2 * map.border, h: map.height - 2 * map.border };
       this.water = new ShoreWater(scene, b);
       this.ground = scene.add.tileSprite(b.x, b.y, b.w, b.h, GROUND_TEXTURE).setOrigin(0).setDepth(DEPTH.ground);
-      scene.add.graphics().setDepth(DEPTH.ground + 0.5).lineStyle(8, 0x3a2a1c, 0.25).strokeRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4); // terre mouillée au bord
     }
     this.features = this.tiled ? [] : buildGround(map);
     this.addDecor();

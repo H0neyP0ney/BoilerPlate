@@ -1307,11 +1307,11 @@ export class WorldView {
           g.lineBetween(p.x, p.y, p.x + Math.cos(ang) * r, p.y + Math.sin(ang) * r * 0.65);
         }
         for (const f of [0.35, 0.65, 0.95]) g.strokeEllipse(p.x, p.y, r * 2 * f, r * 1.3 * f);
-        g.lineStyle(3, 0xff3a3a, 0.9 * a).strokeEllipse(p.x, p.y, r * 2, r * 1.3);
+        g.lineStyle(3, teleColor('rush'), 0.9 * a).strokeEllipse(p.x, p.y, r * 2, r * 1.3);
         continue;
       }
       if (p.venom) {
-        // flaque de poison (mort du chaman / de la grenouille) : vert acide, bulles qui montent et éclatent ; y rester = empoisonné (contour vert vif)
+        // flaque de poison (mort du chaman / de la grenouille) : vert acide, bulles qui montent et éclatent ; y rester = empoisonné (contour rouge : danger)
         g.fillStyle(0x2f9a2a, 0.34 * a).fillEllipse(p.x, p.y, r * 2, r * 1.3);
         g.fillStyle(0x7dff4a, 0.18 * a).fillEllipse(p.x, p.y - r * 0.08, r * 1.3, r * 0.8);
         for (let i = 0; i < 5; i++) {
@@ -1320,7 +1320,7 @@ export class WorldView {
           const by = p.y - u * r * 0.7 + Math.sin(p.id + i * 1.3) * r * 0.2;
           g.fillStyle(i % 2 ? 0xc8ffb0 : 0x6aff4a, 0.7 * Math.sin(u * Math.PI) * a).fillCircle(bx, by, r * (0.07 + 0.08 * u));
         }
-        g.lineStyle(3, 0x4dff5e, 0.85 * a).strokeEllipse(p.x, p.y, r * 2, r * 1.3);
+        g.lineStyle(3, teleColor('rush'), 0.9 * a).strokeEllipse(p.x, p.y, r * 2, r * 1.3);
         continue;
       }
       if (p.frost) {
@@ -1341,7 +1341,7 @@ export class WorldView {
             g.lineBetween(fx - Math.cos(t) * s, fy - Math.sin(t) * s, fx + Math.cos(t) * s, fy + Math.sin(t) * s);
           }
         }
-        g.lineStyle(3, 0xff3a3a, 0.9 * a).strokeEllipse(p.x, p.y, r * 2, r * 1.3); // contour rouge (danger : y entrer = gelé) au lieu de blanc
+        g.lineStyle(3, teleColor('rush'), 0.9 * a).strokeEllipse(p.x, p.y, r * 2, r * 1.3); // contour rouge (danger : y entrer = gelé) au lieu de blanc
         continue;
       }
       g.fillStyle(0x6a2aa8, 0.32 * a).fillEllipse(p.x, p.y, r * 2, r * 1.3);
@@ -1525,6 +1525,12 @@ export class WorldView {
       if (!f.img.active) continue;
       g.fillStyle(0x3a1408, 0.3).fillEllipse(f.img.x, f.img.y + 8, f.r * 2.1, f.r * 1.3);
       g.fillStyle(0xff5a1a, 0.1).fillEllipse(f.img.x, f.img.y + 8, f.r * 1.7, f.r * 1.05);
+    }
+    // contour rouge de chaque zone de feu (danger : y entrer = enflammé), comme les nuages de gel et les flaques de poison ; il s'efface avec la flamme
+    // (les flammes très brèves de la traînée de l'orbe de feu restent donc discrètes)
+    for (const f of this.sim.fires) {
+      if (!this.onScreen(f.x, f.y, f.r * 1.5)) continue;
+      g.lineStyle(3, teleColor('rush'), 0.9 * Math.min(1, f.ttl / 0.5)).strokeEllipse(f.x, f.y + 2, f.r * 2, f.r * 1.3);
     }
     for (const s of this.lobShadows) {
       const k = 1 - Math.min(1, s.h / LOB_HEIGHT) * 0.4;

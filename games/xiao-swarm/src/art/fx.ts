@@ -430,6 +430,39 @@ export function makeFxTextures(scene: Phaser.Scene): void {
     ctx.lineWidth = 3.2;
     spiral();
   });
+  // Petite tête de mort (soldat empoisonné, view/VenomFx.ts) : crâne blanc (teinté en vert par la vue) à contour vert très sombre, orbites et nez creusés.
+  canvasTexture(scene, 'fx_skull', 24, 24, (ctx) => {
+    const skull = (): void => {
+      ctx.beginPath();
+      ctx.arc(12, 10, 8, Math.PI * 0.85, Math.PI * 2.15);
+      ctx.lineTo(16.5, 16);
+      ctx.lineTo(16.5, 20);
+      ctx.lineTo(7.5, 20);
+      ctx.lineTo(7.5, 16);
+      ctx.closePath();
+    };
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#0b2a0d';
+    ctx.lineWidth = 3;
+    skull();
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    skull();
+    ctx.fill();
+    ctx.fillStyle = '#0b2a0d';
+    ctx.beginPath();
+    ctx.ellipse(8.6, 11, 2.4, 2.7, 0, 0, Math.PI * 2);
+    ctx.ellipse(15.4, 11, 2.4, 2.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(12, 13.6);
+    ctx.lineTo(13.3, 16);
+    ctx.lineTo(10.7, 16);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(10.2, 17.5, 1, 2.5); // dents
+    ctx.fillRect(12.8, 17.5, 1, 2.5);
+  });
   canvasTexture(scene, 'fx_ring', 128, 128, (ctx) => {
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 8;

@@ -39,6 +39,7 @@ Les recolorations au lancement (soldats et tête de recrue de chaque joueur) ne 
 | `fx_rock` | cailloux des murs du `wall` | `art/fx.ts` |
 | `fx_ice_chunk` | petits blocs de glace qui sautent quand on brise un glaçon | `art/fx.ts` |
 | `fx_stun` | tourbillon au-dessus d'un soldat étourdi | `art/fx.ts` |
+| `fx_skull` | petite tête de mort (teintée vert / vert clair) qui monte d'un soldat empoisonné (`view/VenomFx.ts`) | `art/fx.ts` |
 | `alien_iceblock`, `alien_iceblock_cracks_<étage>` | glaçon d'un soldat gelé et ses fissures | `art/aliens.ts` |
 
 ### Eau autour de l'île (branche `Water`, 03/11)

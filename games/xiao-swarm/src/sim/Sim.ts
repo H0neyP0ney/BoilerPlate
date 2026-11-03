@@ -1062,7 +1062,7 @@ export class Sim {
         this.blame = src;
         if (dps > 0) this.ignite(s, dps * FIRE.dmgMul);
         this.blame = `${s.burnSrc ?? 'fire'}:burn`;
-        if (s.burn > 0) this.damageSoldier(s, s.burnDps * FIRE.tickDmg);
+        if (s.burn > 0) this.damageSoldier(s, s.burnDps * FIRE.tickDmg, null, false, true);
       }
     }
   }
@@ -1090,7 +1090,7 @@ export class Sim {
         if (over || tick) {
           if (s.alive && s.frozen <= 0 && s.venomAcc > 0) {
             this.blame = `${s.venomSrc ?? 'spider'}:venom`;
-            this.damageSoldier(s, s.venomDps * s.venomAcc);
+            this.damageSoldier(s, s.venomDps * s.venomAcc, null, false, true);
           }
           s.venomAcc = 0;
         }
@@ -1159,8 +1159,9 @@ export class Sim {
 
   /**
    * `force` : dégâts qui passent même sur un soldat protégé (digestion par une bulle : c'est la seule source qui l'atteint). 
+   * `quiet` : pas d'événement `hit` (pas de flash de touche) : dégâts dans le temps (brûlure, poison), dont l'effet sur l'unité suffit.
    */
-  damageSoldier(s: SoldierState, amount: number, attacker: PlayerId | null = null, force = false): void {
+  damageSoldier(s: SoldierState, amount: number, attacker: PlayerId | null = null, force = false, quiet = false): void {
     if (!s.alive || (this.ending && !force)) return;
     if (!force && (s.invulnerable > 0 || s.capturedBy)) return; // avalé par une bulle : protégé (gelé : attaquable)
     const effective = Math.min(amount, Math.max(0, s.hp) + s.shield);
@@ -1168,7 +1169,7 @@ export class Sim {
     tallyAdd(this.tally.takenBy, this.blame, effective);
     s.hp -= this.absorb(s, amount);
     if (this.tutorial?.active && s.hp < 1) s.hp = 1; // onboarding : la squad peut être blessée, jamais tuée
-    if (!force) this.events.push({ t: 'hit', id: s.id });
+    if (!force && !quiet) this.events.push({ t: 'hit', id: s.id });
     if (s.hp > 0) return;
     s.alive = false;
     if (s.frozen > 0) {

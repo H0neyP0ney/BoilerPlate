@@ -21,13 +21,16 @@ const WATER = {
    */
   coast: { base: 34, min: 8, waves: [[900, 16], [350, 10], [140, 5]] as [number, number][], capes: 7, capeSize: 34, capeWidth: 140 },
   /**
-   * Le sable déborde sur le sol de `inset` px (± `insetWave`) et s'y fond en dégradé : de la teinte du sable vers `sandBlend` (ocre, entre le
-   * sable et la terre) en devenant transparent ; `fade` = [part du débord, opacité] de chaque palier, du sol vers la plage.
+   * Le sable déborde sur le sol de `inset` px (± `insetWave`) et s'y fond en dégradé : la plage est surtout ocre (`sandBlend`, entre le sable
+   * et la terre), qui devient transparente vers le sol ; `fade` = [part du débord, opacité] de chaque palier, du sol vers la plage.
+   * Le sable clair n'est qu'une bande de `white` px (fondu de `whiteFade` px depuis l'ocre) juste avant le sable mouillé.
    */
   inset: 85,
   insetWave: 25,
   sandBlend: 0xc99a62,
   fade: [[1, 0], [0.75, 0.18], [0.5, 0.45], [0.28, 0.75], [0.1, 1]] as [number, number][],
+  white: 6,
+  whiteFade: 16,
   /** Pas (px) entre deux points du rivage. */
   step: 16,
   sand: 0xd2b07c,
@@ -60,12 +63,6 @@ function seeded(seed: number): () => number {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
     return s / 0x100000000;
   };
-}
-
-/** Couleur entre `a` (k = 0) et `b` (k = 1). */
-function mix(a: number, b: number, k: number): number {
-  const ch = (sh: number): number => Math.round(((a >> sh) & 255) + (((b >> sh) & 255) - ((a >> sh) & 255)) * k);
-  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
 }
 
 /**
@@ -185,15 +182,20 @@ export class ShoreWater {
       if (p.side !== side) continue;
       const n = pts[(i + 1) % pts.length];
       const F = WATER.fade;
+      const O = WATER.sandBlend;
       for (let k = 0; k < F.length - 1; k++) {
-        // le sable se fond dans le sol : paliers d'opacité et de teinte (ocre côté sol, sable côté plage)
+        // l'ocre se fond dans le sol : paliers d'opacité
         const [f0, a0] = F[k];
         const [f1, a1] = F[k + 1];
-        const c0 = mix(WATER.sandBlend, S, a0);
-        const c1 = mix(WATER.sandBlend, S, a1);
-        band(p, n, (o) => -o.q * f0, (o) => -o.q * f1, c0, a0, c1, a1);
+        band(p, n, (o) => -o.q * f0, (o) => -o.q * f1, O, a0, O, a1);
       }
-      band(p, n, (o) => -o.q * F[F.length - 1][0], (o) => o.r - WATER.wetWidth, S, 1, S, 1);
+      // la plage reste ocre jusqu'à la bande de sable clair, juste avant le sable mouillé (jamais avant le début de la plage)
+      const inner = (o: ShorePoint): number => -o.q * F[F.length - 1][0];
+      const white = (o: ShorePoint): number => Math.max(inner(o), o.r - WATER.wetWidth - WATER.white);
+      const whiteFrom = (o: ShorePoint): number => Math.max(inner(o), white(o) - WATER.whiteFade);
+      band(p, n, inner, whiteFrom, O, 1, O, 1);
+      band(p, n, whiteFrom, white, O, 1, S, 1);
+      band(p, n, white, (o) => o.r - WATER.wetWidth, S, 1, S, 1);
       band(p, n, (o) => o.r - WATER.wetWidth, (o) => o.r, S, 1, WATER.wetSand, 1); // sable mouillé
       band(p, n, (o) => o.r, (o) => o.r + WATER.shallow, WATER.shallowColor, WATER.shallowAlpha, WATER.shallowColor, 0); // haut-fond
     }

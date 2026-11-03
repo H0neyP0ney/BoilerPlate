@@ -20,9 +20,14 @@ const WATER = {
    * avancées de sable `capes`), jamais moins de `min` : la squad, bloquée au bord de la zone jouable, ne marche jamais dans l'eau.
    */
   coast: { base: 34, min: 8, waves: [[900, 16], [350, 10], [140, 5]] as [number, number][], capes: 7, capeSize: 34, capeWidth: 140 },
-  /** Le sable déborde sur le sol de `inset` px (± `insetWave`) et s'y fond en dégradé. */
-  inset: 26,
-  insetWave: 10,
+  /**
+   * Le sable déborde sur le sol de `inset` px (± `insetWave`) et s'y fond en dégradé : de la teinte du sable vers `sandBlend` (ocre, entre le
+   * sable et la terre) en devenant transparent ; `fade` = [part du débord, opacité] de chaque palier, du sol vers la plage.
+   */
+  inset: 85,
+  insetWave: 25,
+  sandBlend: 0xc99a62,
+  fade: [[1, 0], [0.75, 0.18], [0.5, 0.45], [0.28, 0.75], [0.1, 1]] as [number, number][],
   /** Pas (px) entre deux points du rivage. */
   step: 16,
   sand: 0xd2b07c,
@@ -55,6 +60,12 @@ function seeded(seed: number): () => number {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
     return s / 0x100000000;
   };
+}
+
+/** Couleur entre `a` (k = 0) et `b` (k = 1). */
+function mix(a: number, b: number, k: number): number {
+  const ch = (sh: number): number => Math.round(((a >> sh) & 255) + (((b >> sh) & 255) - ((a >> sh) & 255)) * k);
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
 }
 
 /**
@@ -126,7 +137,9 @@ export class ShoreWater {
     const b = this.island;
     const P = this.perimeter;
     const k = Math.max(1, Math.round(P / 200));
-    const insetAt = (s: number): number => WATER.inset + WATER.insetWave * Math.sin((s / P) * Math.PI * 2 * k + 1.3);
+    const k2 = Math.max(1, Math.round(P / 520));
+    const insetAt = (s: number): number =>
+      WATER.inset + WATER.insetWave * (0.6 * Math.sin((s / P) * Math.PI * 2 * k + 1.3) + 0.4 * Math.sin((s / P) * Math.PI * 2 * k2 + 4.1));
     const corners = [
       { x: b.x, y: b.y, dx: 1, dy: 0, len: b.w, a0: -Math.PI },
       { x: b.x + b.w, y: b.y, dx: 0, dy: 1, len: b.h, a0: -Math.PI / 2 },
@@ -171,8 +184,16 @@ export class ShoreWater {
       const p = pts[i];
       if (p.side !== side) continue;
       const n = pts[(i + 1) % pts.length];
-      band(p, n, (o) => -o.q, (o) => -o.q * 0.35, S, 0, S, 1); // le sable se fond dans le sol
-      band(p, n, (o) => -o.q * 0.35, (o) => o.r - WATER.wetWidth, S, 1, S, 1);
+      const F = WATER.fade;
+      for (let k = 0; k < F.length - 1; k++) {
+        // le sable se fond dans le sol : paliers d'opacité et de teinte (ocre côté sol, sable côté plage)
+        const [f0, a0] = F[k];
+        const [f1, a1] = F[k + 1];
+        const c0 = mix(WATER.sandBlend, S, a0);
+        const c1 = mix(WATER.sandBlend, S, a1);
+        band(p, n, (o) => -o.q * f0, (o) => -o.q * f1, c0, a0, c1, a1);
+      }
+      band(p, n, (o) => -o.q * F[F.length - 1][0], (o) => o.r - WATER.wetWidth, S, 1, S, 1);
       band(p, n, (o) => o.r - WATER.wetWidth, (o) => o.r, S, 1, WATER.wetSand, 1); // sable mouillé
       band(p, n, (o) => o.r, (o) => o.r + WATER.shallow, WATER.shallowColor, WATER.shallowAlpha, WATER.shallowColor, 0); // haut-fond
     }

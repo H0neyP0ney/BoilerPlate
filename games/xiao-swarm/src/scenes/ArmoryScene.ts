@@ -9,18 +9,19 @@ import { settings } from '../settings';
 import { hudTop } from '../view/hudLayout';
 import type { GameScene } from './GameScene';
 import { hudOnTop } from './hudOnTop';
+import { navBarHeight, showNav } from './NavScene';
 
 /**
  * Armurerie (`ArmoryScreen`, bouton « Armory » de l'écran Solo) : on y dépense les pièces d'or (compteur du HUD, au-dessus de l'écran) pour **débloquer des unités**
  * (elles entrent dans le tirage des recrues du joueur) et acheter des **upgrades** propres à une unité. Tout est permanent (« tu l'as ou tu l'as pas ») et s'applique
- * aussi en multi pour le joueur qui l'a acheté (`data/armory.ts`). Back ramène à l'écran Solo.
+ * aussi en multi pour le joueur qui l'a acheté (`data/armory.ts`). Ouverte par les onglets ARMORY (Soldats) et UPGRADES (Équipement) de la barre de navigation du bas.
  */
 export class ArmoryScene extends Phaser.Scene {
   private game_!: GameScene;
   private objects: Phaser.GameObjects.GameObject[] = [];
   private toast?: Phaser.GameObjects.Text;
-  /** Onglet affiché (gardé d'une ouverture à l'autre). */
-  private static tab: 'soldiers' | 'equipment' = 'soldiers';
+  /** Onglet affiché : choisi par la barre de navigation du bas (ARMORY = Soldats, UPGRADES = Équipement, `NavScene`). */
+  static tab: 'soldiers' | 'equipment' = 'soldiers';
 
   constructor() {
     super(SCENES.armory);
@@ -31,6 +32,7 @@ export class ArmoryScene extends Phaser.Scene {
     poki.measure('armory', 'open', 'visible'); // analytics : l'or ramassé donne-t-il envie d'ouvrir l'armurerie ?
     this.game_ = this.scene.get(SCENES.game) as GameScene;
     ensureGemTextures(this);
+    showNav(this, ArmoryScene.tab === 'soldiers' ? 'armory' : 'upgrades');
     this.rebuild();
     this.scale.on(Phaser.Scale.Events.RESIZE, this.rebuild, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -48,30 +50,11 @@ export class ArmoryScene extends Phaser.Scene {
       return o;
     };
     const top = hudTop();
-    add(this.add.text(w / 2, top + 30, t('armoryTitle'), { fontFamily: theme.font, fontSize: '40px', fontStyle: 'bold', color: '#ffffff', stroke: '#13233a', strokeThickness: 7 }).setOrigin(0.5));
+    add(this.add.text(w / 2, top + 30, t(tab === 'soldiers' ? 'armoryTitle' : 'armoryUpgrades'), { fontFamily: theme.font, fontSize: '40px', fontStyle: 'bold', color: '#ffffff', stroke: '#13233a', strokeThickness: 7 }).setOrigin(0.5));
 
-    // onglets : Soldats (unités à débloquer) et Équipement (upgrades)
-    const tabW = Math.min(190, (w - 40) / 2);
-    (['soldiers', 'equipment'] as const).forEach((id, i) => {
-      add(
-        new Button(this, w / 2 + (i - 0.5) * (tabW + 10), top + 92, {
-          label: t(id === 'soldiers' ? 'armoryTabSoldiers' : 'armoryTabEquipment'),
-          variant: tab === id ? 'primary' : 'secondary',
-          width: tabW,
-          height: 46,
-          onClick: () => {
-            if (ArmoryScene.tab === id) return;
-            ArmoryScene.tab = id;
-            this.rebuild();
-          },
-        }),
-      );
-    });
-
-    // grille de cartes de l'onglet (centrée dans la zone entre les onglets et le bouton Back)
-    const areaTop = top + 128;
-    const backH = 56;
-    const areaBottom = h - backH - 36;
+    // grille de cartes de l'onglet (centrée entre le titre et la barre de navigation)
+    const areaTop = top + 80;
+    const areaBottom = h - navBarHeight(this) - 40; // au-dessus de la barre de navigation (et de la ligne des messages)
     const gap = 12;
     const soldiers = tab === 'soldiers';
     const count = soldiers ? UNIT_UNLOCKS.length : PERKS.length;
@@ -116,8 +99,6 @@ export class ArmoryScene extends Phaser.Scene {
       });
     }
 
-    const backY = h - 36 - backH / 2 + 8;
-    add(new Button(this, w / 2, backY, { label: t('mpBack'), variant: 'secondary', width: Math.min(300, w - 40), height: backH, onClick: () => this.back() }));
     this.toast = add(this.add.text(w / 2, areaBottom + 10, '', { fontFamily: theme.font, fontSize: '22px', fontStyle: 'bold', color: '#ff8a8a', stroke: '#13233a', strokeThickness: 5 }).setOrigin(0.5, 0).setAlpha(0).setDepth(5));
   }
 
@@ -182,11 +163,6 @@ export class ArmoryScene extends Phaser.Scene {
     this.toast.setText(text).setAlpha(1);
     this.tweens.killTweensOf(this.toast);
     this.tweens.add({ targets: this.toast, alpha: 0, delay: 1400, duration: 400 });
-  }
-
-  private back(): void {
-    this.scene.stop();
-    this.scene.launch(({ title: SCENES.title, multiplayer: SCENES.multiplayer } as Record<string, string>)[this.registry.get('menuFrom')] ?? SCENES.solo); // retour là d'où on est venu (écran titre ou Solo)
   }
 
   private clear(): void {

@@ -57,6 +57,20 @@ export const ASSETS: AssetEntry[] = [
   { type: 'image', id: 'ui_btn_skins', url: 'ui/btn_skins.png' },
   { type: 'image', id: 'ui_btn_armory_glow', url: 'ui/btn_armory_glow.png' }, // halo blanc du survol : `python tools/gen-sprite-glow.py`
   { type: 'image', id: 'ui_btn_skins_glow', url: 'ui/btn_skins_glow.png' },
+  // carte de progression (ProgressMapScene) : noms fixes, remplacer un fichier = déposer le vrai sous le même nom (docs/CARTE_PROGRESSION.md) ;
+  // provisoires fabriqués par `python tools/slice-progress-map.py` (qui n'écrase jamais un fichier présent)
+  { type: 'image', id: 'ui_map_bg', url: 'ui/map/bg.webp' },
+  // barre de navigation du bas (NavScene) : cadre d'onglet, cadre de l'onglet actif, icônes (libellés écrits par le code)
+  { type: 'image', id: 'ui_nav_frame', url: 'ui/map/nav_frame.png' },
+  { type: 'image', id: 'ui_nav_frame_active', url: 'ui/map/nav_frame_active.png' },
+  ...['armory', 'upgrades', 'progress', 'multi', 'outfit'].map((n): AssetEntry => ({ type: 'image', id: `ui_nav_icon_${n}`, url: `ui/map/nav_icon_${n}.png` })),
+  // nœuds : un fichier par nœud (1-10, 10 = boss) et par état
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].flatMap((n) => (['done', 'current', 'locked'] as const).map((s): AssetEntry => ({ type: 'image', id: `ui_map_node_${n}_${s}`, url: `ui/map/node_${n}_${s}.png` }))),
+  { type: 'image', id: 'ui_map_arrow', url: 'ui/map/arrow.png' },
+  { type: 'image', id: 'ui_map_back', url: 'ui/map/btn_back.png' },
+  { type: 'image', id: 'ui_map_coins', url: 'ui/map/coin_panel.png' },
+  { type: 'image', id: 'ui_map_shop', url: 'ui/map/btn_shop.png' },
+  { type: 'image', id: 'ui_map_upgrades', url: 'ui/map/btn_upgrades.png' },
   // Slots de progression des cartes d'upgrade — art-src/slot_upgrade.png détouré par `node tools/slice-upgrade-slots.mjs` (vide / plein) ; affichés par scenes/LevelUpScene.ts.
   { type: 'image', id: 'ui_slot_empty', url: 'ui/slot_empty.png' }, // vide : base des slots à la couleur de chaque carte (art/cardTextures.ts)
   { type: 'image', id: 'ui_slot_full', url: 'ui/slot_full.png' },

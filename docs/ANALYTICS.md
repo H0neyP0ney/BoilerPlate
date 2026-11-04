@@ -38,6 +38,7 @@ Règles du SDK (https://developers.poki.com/guide/game-events) :
 | Relance vidéo | `reward/reroll/visible` · `interact` · `complete` | solo, plus de relance en stock : bouton Relancer avec l'icône vidéo affiché · cliqué · vidéo vue (la relance a lieu sans rien consommer) | `LevelUpScene`, `GameScene.rerollUpgrade` |
 | Coffre à diamants | `reward/gem_chest/visible` · `interact` · `complete` · `expired` | coffre apparu · jauge remplie (vidéo lancée) · vidéo vue · disparu sans avoir été pris (10 s) | `GameScene.trackChests` / `chestAd` |
 | Boutique | `shop/open/visible` · `shop/<skin-id, trail-id>/buy` | boutique de skins ouverte · achat réussi (diamants). Les diamants (coffres rewarded) motivent-ils ? | `ShopScene` |
+| Carte de progression | `map/select/level_<1-10>` | clic sur un niveau débloqué de la carte (lance la run) | `ProgressMapScene.select` |
 | Armurerie | `armory/open/visible` · `armory/<unit-id, perk-id>/buy` | armurerie ouverte · achat réussi (pièces d'or) | `ArmoryScene` |
 | Revive offert | `reward/free_revive/visible` · `interact` · `complete` | même chose pour le Free Revive du tutoriel | `GameOverScene`, `RunFlow.reviveFree` |
 | Équilibrage (solo) | `death-cause-<diff>/<source>/m<minute>` | mort de la squad : source qui a tué le plus de soldats dans les 15 dernières secondes (à défaut, qui a retiré le plus de PV) | `balanceAnalytics.ts` (`BalanceTracker.death`), appelé par `GameScene.endRun` |

@@ -20,6 +20,8 @@ export { VirtualJoystick } from './ui/VirtualJoystick';
 export { Button, REWARDED_ICON, type ButtonOptions, type ButtonVariant } from './ui/Button';
 export { theme, setTheme, type Theme } from './ui/theme';
 export { StepSlider, type StepSliderOptions } from './ui/StepSlider';
+export { NavBar, type NavBarOptions, type NavTab } from './ui/NavBar';
+export { ProgressMap, silhouetteGlow, type ProgressMapNode, type ProgressMapOptions, type ProgressMapState } from './ui/ProgressMap';
 
 // Audio
 export { music } from './audio/music';

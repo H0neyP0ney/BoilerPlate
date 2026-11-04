@@ -489,8 +489,8 @@ export const SCENES = {
   lobby: 'Lobby',
   multiplayer: 'Multiplayer',
   join: 'JoinGame',
-  title: 'Title',
-  solo: 'SoloSetup',
+  nav: 'Nav', // barre de navigation du bas (onglets ARMORY / UPGRADES / PROGRESS / MULTIJOUEUR / OUTFIT ; plus d'écran titre)
+  map: 'ProgressMap', // carte de progression (ancien SoloScreen)
   shop: 'Shop',
   armory: 'Armory',
   options: 'Options',

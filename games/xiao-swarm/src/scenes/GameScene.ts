@@ -134,7 +134,7 @@ export class GameScene extends Phaser.Scene {
     this.registry.remove('session');
     const skipTitle = !!this.registry.get('skipTitle'); // « Rejouer » : la run repart directement, sans repasser par l'écran titre
     this.registry.remove('skipTitle');
-    const openScreen = (this.registry.get('openScreen') as string | undefined) ?? SCENES.title; // « Quitter » du menu pause : SoloScreen
+    const openScreen = (this.registry.get('openScreen') as string | undefined) ?? SCENES.map; // écran d'accueil : la carte de progression (onglet PROGRESS de la barre de navigation)
     this.registry.remove('openScreen');
     this.titleOpen = false;
     cheatsUsed.clear(); // nouvelle partie : la partie enregistrée ne note que les triches de celle-ci
@@ -200,7 +200,7 @@ export class GameScene extends Phaser.Scene {
       this.view.arena.destroy();
       this.scene.stop(SCENES.hud);
       this.scene.stop(SCENES.lobby);
-      for (const key of [SCENES.title, SCENES.solo, SCENES.multiplayer, SCENES.join]) this.scene.stop(key);
+      for (const key of [SCENES.nav, SCENES.map, SCENES.multiplayer, SCENES.join, SCENES.armory, SCENES.shop]) this.scene.stop(key);
     });
 
     this.scene.launch(SCENES.hud);
@@ -565,6 +565,7 @@ export class GameScene extends Phaser.Scene {
     if (this.revivedAt > 0) poki.measure('reward', 'revive', 'survived-win');
     this.saveRun(true);
     settings.unlockAfterWin(this.session.sim.difficulty); // finir un niveau débloque le suivant
+    settings.completeMapLevel(settings.mapLevel); // carte de progression : le niveau lancé (dernier nœud cliqué) débloque le suivant
     if (!this.session.online) storage.set('bestTime', Math.max(Math.floor(this.runTime), storage.get('bestTime', 0)));
     this.session.sim.beginEnding();
     this.ending = new Ending(this, this.session.sim, this.session.localPlayer, () => {
@@ -573,9 +574,10 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  /** Fin de la séquence (écran noir) : retour à une partie neuve, prête à démarrer au premier input. */
+  /** Fin de la séquence (écran noir) : retour sur la carte de progression (niveau suivant débloqué), devant une partie neuve. */
   private async rebootAfterWin(): Promise<void> {
     this.scene.stop(SCENES.ending);
+    this.registry.set('openScreen', SCENES.map);
     await this.flow.restart({ ad: false });
     this.scene.restart();
   }

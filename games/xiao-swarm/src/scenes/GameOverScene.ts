@@ -112,7 +112,7 @@ export class GameOverScene extends Phaser.Scene {
     this.busy = true;
     this.scene.stop();
     // « Play again » : retour à l'écran Solo (choix de la difficulté) ; en ligne (connexion perdue), au menu multijoueur
-    if (!this.gameScene.session.online) this.gameScene.registry.set('openScreen', SCENES.solo);
+    if (!this.gameScene.session.online) this.gameScene.registry.set('openScreen', SCENES.map);
     await this.gameScene.retry(true);
   }
 

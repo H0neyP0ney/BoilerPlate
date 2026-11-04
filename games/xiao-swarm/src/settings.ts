@@ -1,5 +1,6 @@
 import { DIFFICULTY_LEVELS, parseDifficultyLevel, type DifficultyLevel } from './data/difficultyLevels';
 import { SFX_TUNING } from './data/sfxTuning';
+import { MAP_LEVELS } from './data/progressMap';
 import { skinById, skinPrice } from './data/skins';
 import { trailById, trailPrice } from './data/trails';
 import { perkById, unitUnlockById, UNIT_UNLOCKS } from './data/armory';
@@ -237,6 +238,31 @@ export const settings = {
   setDifficulty(level: DifficultyLevel): void {
     this.difficulty = level;
     storage.set('settings.difficulty', level);
+  },
+
+  /** Carte de progression (`ProgressMapScene`) : nombre de niveaux débloqués (1 au départ, mémorisé, jamais remis à zéro par `SAVE_VERSION`). */
+  mapUnlocked: Math.max(1, Math.min(MAP_LEVELS, Math.floor(storage.get<number>('map.unlocked', 1)))),
+  /** Niveau de la carte lancé en dernier (index 0 à 9, mémorisé) : la victoire de la run débloque le suivant. */
+  mapLevel: Math.max(0, Math.min(MAP_LEVELS - 1, Math.floor(storage.get<number>('map.level', 0)))),
+
+  /** Niveaux débloqués de la carte, tests compris : `?unlockall=1` les débloque tous, `?maplevel=N` (1 à 10) en débloque N. */
+  mapUnlockedNow(): number {
+    if (poki.getURLParam('unlockall') !== undefined) return MAP_LEVELS;
+    const forced = Number(poki.getURLParam('maplevel'));
+    return forced >= 1 ? Math.min(MAP_LEVELS, Math.floor(forced)) : this.mapUnlocked;
+  },
+
+  setMapLevel(i: number): void {
+    this.mapLevel = i;
+    storage.set('map.level', i);
+  },
+
+  /** Victoire au niveau `i` de la carte : débloque le suivant (plafonné au dernier). */
+  completeMapLevel(i: number): void {
+    const next = Math.min(MAP_LEVELS, i + 2);
+    if (next <= this.mapUnlocked) return;
+    this.mapUnlocked = next;
+    storage.set('map.unlocked', next);
   },
 
   /** Diamants verts du joueur (ramassés près des coffres des boss, dépensés dans la boutique de skins) : mémorisés, jamais remis à zéro par `SAVE_VERSION`. */

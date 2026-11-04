@@ -342,6 +342,7 @@ ${t('roomPlayers', { players: g.playerCount })}`, // sur deux lignes, en bas à 
     if (g.flow.state !== 'ready' && !latePack.ready) fallbackSeen('other'); // analytics : partie lancée sans timeline (paquet 2a pas arrivé)
     this.hint.setVisible(g.flow.state === 'ready' && !g.titleOpen && !g.inLobby && !this.scene.isActive(SCENES.pause) && !this.scene.isActive(SCENES.options)); // l'indice des commandes n'apparaît ni sur les écrans titre ni pendant le menu pause
     for (const counter of [this.fpsText, this.alienText, this.levelText]) counter.setVisible(!g.titleOpen && !g.inLobby); // compteurs du bas à droite cachés pendant les écrans titre et la salle d'attente
+    this.showEconomy();
     if (!this.latePackAsked && g.flow.state === 'ready') {
       // paquet 2 des visuels : chargé dès que le joueur est sur la scène de jeu avec l'indice des commandes affiché (pas pendant l'écran de choix d'upgrade)
       this.latePackAsked = true;
@@ -843,7 +844,12 @@ ${t('roomPlayers', { players: g.playerCount })}`, // sur deux lignes, en bas à 
     this.coinText.setPosition(14 + 18 + 22, top + 22);
     this.gemIcon.setPosition(14 + 18, top + 22 + 36);
     this.gemText.setPosition(14 + 18 + 22, top + 22 + 36);
-    const eco = !ptOn('hideEconomyHud'); // version test playtime : compteurs de pièces et de diamants cachés
+    this.showEconomy();
+  }
+
+  /** Compteurs de pièces et de diamants : cachés en version test playtime et pendant la carte de progression (qui a son propre compteur, et son bouton Back à leur place). */
+  private showEconomy(): void {
+    const eco = !ptOn('hideEconomyHud') && !this.scene.isActive(SCENES.map);
     for (const o of [this.coinIcon, this.coinText, this.gemIcon, this.gemText]) o.setVisible(eco);
   }
 

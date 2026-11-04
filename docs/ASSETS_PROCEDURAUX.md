@@ -110,6 +110,8 @@ Sprites recolorés, icônes générées, dessins de FX tracés par le code : à 
 | Stimpack (sang chaud) | gouttes `fx_dot` rouges + vapeur `fx_smoke`, émetteurs de particules | `view/StimBloodFx.ts`, `FX.stimBlood` |
 | Trails (huit couleurs) | rubans tracés par le code, couleurs PROVISOIRES | `data/trails.ts`, `view/TrailFx.ts` |
 | Skins (10 teintes) | soldats recolorés (sauf le ninja : vraie planche) | `data/skins.ts` |
+| Carte de progression (04/11) : `public/assets/ui/map/node_10_<done|current|locked>.png` (boss), `arrow.png`, `btn_back.png`, `coin_panel.png`, `btn_shop.png`, `btn_upgrades.png`, barre de navigation `nav_frame.png`, `nav_frame_active.png`, `nav_icon_*.png` (découpés de `art-src/progress_map_navbar.png`, l'icône Upgrades a perdu une partie de son socle) | découpés des **maquettes** `art-src/progress_map.png` / `progress_map_landscape.png` par `python tools/slice-progress-map.py` (qui n'écrase jamais un fichier présent) ; boss verrouillé = niveaux de gris + cadenas. Le fond (`bg.webp`) et les nœuds 1 à 9 sont les vrais (planche `art-src/progress_map_nodes.png`, `python tools/slice-map-nodes.py`). **Remplacer = déposer le vrai fichier sous le même nom** (`docs/CARTE_PROGRESSION.md`) | `public/assets/ui/map/`, `scenes/ProgressMapScene.ts` |
+| Chemin, halos de la carte de progression | pointillés bleus tracés par le code entre les nœuds, halo jaune et anneau du niveau en cours, halo blanc-jaune du survol | `ProgressMap` de l'engine (option `path`, `hover`), `MAP_HOVER` de `data/progressMap.ts` |
 
 ## 6. Sons provisoires
 

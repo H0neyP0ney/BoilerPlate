@@ -124,7 +124,7 @@ export class PauseScene extends Phaser.Scene {
     const game = this.scene.get(SCENES.game) as GameScene;
     this.scene.stop();
     if (game.session.online) return game.quitOnline(); // hôte : tous à la salle d'attente ; joueur : il quitte la salle
-    game.registry.set('openScreen', SCENES.solo);
+    game.registry.set('openScreen', SCENES.map);
     await game.retry(true); // retour à l'écran Solo
   }
 

@@ -12,6 +12,7 @@ import { hudTop } from '../view/hudLayout';
 import { trailColorAt } from '../view/TrailFx';
 import type { GameScene } from './GameScene';
 import { hudOnTop } from './hudOnTop';
+import { navBarHeight, showNav } from './NavScene';
 
 /** Couleur du cadre de chaque rang de prix. */
 const TIER_COLORS: Record<SkinTier, number> = { 0: 0x6fa0e0, 1: 0xb07cff, 2: 0xffc83d };
@@ -53,6 +54,7 @@ export class ShopScene extends Phaser.Scene {
 
   create(): void {
     hudOnTop(this); // compteur de diamants et boutons du HUD au-dessus du calque sombre
+    showNav(this, 'outfit'); // onglet OUTFIT de la barre de navigation du bas
     poki.measure('shop', 'open', 'visible'); // analytics : les diamants (coffres rewarded) donnent-ils envie d'ouvrir la boutique ?
     this.game_ = this.scene.get(SCENES.game) as GameScene;
     ensureGemTextures(this);
@@ -157,8 +159,7 @@ export class ShopScene extends Phaser.Scene {
     const cols = w >= 720 ? 5 : 3;
     const rows = Math.ceil(items.length / cols);
     const areaTop = top + 128;
-    const backH = 56;
-    const areaBottom = h - backH - 36;
+    const areaBottom = h - navBarHeight(this) - 40; // au-dessus de la barre de navigation (et de la ligne des messages)
     const gap = 12;
     const cardW = Math.min(200, (w - 24 - (cols - 1) * gap) / cols);
     const cardH = Math.min(230, (areaBottom - areaTop - (rows - 1) * gap) / rows);
@@ -170,7 +171,6 @@ export class ShopScene extends Phaser.Scene {
       this.card(add, it, cx, cy, cardW, cardH, k, mine);
     });
 
-    add(new Button(this, w / 2, h - 36 - backH / 2 + 8, { label: t('mpBack'), variant: 'secondary', width: Math.min(300, w - 40), height: backH, onClick: () => this.back() }));
     this.toast = add(this.add.text(w / 2, areaBottom + 10, '', { fontFamily: theme.font, fontSize: '22px', fontStyle: 'bold', color: '#ff8a8a', stroke: '#13233a', strokeThickness: 5 }).setOrigin(0.5, 0).setAlpha(0).setDepth(5));
   }
 
@@ -257,11 +257,6 @@ export class ShopScene extends Phaser.Scene {
   private changed(): void {
     this.game_.refreshSkins();
     this.rebuild();
-  }
-
-  private back(): void {
-    this.scene.stop();
-    this.scene.launch(({ title: SCENES.title, multiplayer: SCENES.multiplayer } as Record<string, string>)[this.registry.get('menuFrom')] ?? SCENES.solo); // retour là d'où on est venu (écran titre ou Solo)
   }
 
   private clear(): void {

@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { sprites } from '@xiao/engine';
-import { DEPTH, FREEZE, SCENES, UPGRADE_REPEL, VISUAL, VIEW_BG } from '../config';
+import { DEPTH, FREEZE, SCENES, UPGRADE_REPEL, VIEW_BG } from '../config';
+import { groundTexture } from '../view/ArenaView';
 import { fxSnippet, resetFx, saveFxToCode, setFx } from '../debugFx';
 import { button, checkbox, colorInput, header, heading, line, note, panel, select, slider } from '../dev/devUi';
 import { FX, type FxName } from '../fxParams';
@@ -1042,7 +1043,7 @@ export class ParticleViewerScene extends Phaser.Scene {
     this.ground?.destroy();
     this.ground = undefined;
     if (on && this.textures.exists('ground_tile')) {
-      this.ground = this.add.tileSprite(0, 0, 4000, 4000, 'ground_tile').setOrigin(0.5).setTileScale(VISUAL.groundScale).setDepth(-2);
+      this.ground = this.add.tileSprite(0, 0, 4000, 4000, groundTexture(this).key).setOrigin(0.5).setTileScale(groundTexture(this).scale).setDepth(-2);
     }
   }
 

@@ -39,8 +39,14 @@ export const ASSETS: AssetEntry[] = [
   { type: 'image', id: 'crit_bubble', url: 'fx/crit/bubble.png' },
   { type: 'image', id: 'crit_bang', url: 'fx/crit/bang.png' },
   ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n): AssetEntry => ({ type: 'image', id: `crit_${n}`, url: `fx/crit/${n}.png` })),
-  // Sol — texture qui se raccorde, répétée sur toute la carte (art-src/ground.png → 1024 px WebP ; voir view/ArenaView.ts).
+  // Sol — textures qui se raccordent, répétées sur toute la carte (voir view/ArenaView.ts) ; laquelle s'affiche : `VISUAL.groundVariant` (menu Réglages, section Visuel).
+  // ground_tile = art-src/ground.png → 1024 px WebP ; ground_tile_v2 = art-src/groundv2.png → 1024 px WebP, qualité 80.
   { type: 'image', id: 'ground_tile', url: 'ground/ground.webp' },
+  { type: 'image', id: 'ground_tile_v2', url: 'ground/ground_v2.webp' },
+  // ground_tile_v3 = ground v2 adouci (saturation × 0,8, luminosité × 0,85 en HSV) → art-src/groundv3.png → 1024 px WebP, qualité 80.
+  { type: 'image', id: 'ground_tile_v3', url: 'ground/ground_v3.webp' },
+  // ground_tile_v4 = ground v2 un peu adouci (saturation × 0,9, luminosité × 0,92 en HSV) → art-src/groundv4.png → 1024 px WebP, qualité 80.
+  { type: 'image', id: 'ground_tile_v4', url: 'ground/ground_v4.webp' },
   // Boutons du HUD (pause, son, musique) — art-src/bouton pause sound musique.png découpé par `node tools/slice-hud-buttons.mjs` : cadre vide + une icône chacun ; affichés par view/HudButtons.ts.
   ...(['button', 'pause', 'sound', 'music'] as const).map((n): AssetEntry => ({ type: 'image', id: `ui_hud_${n}`, url: `ui/hud/${n}.png` })),
   // Fond des cartes d'upgrade : une seule carte de base (art-src/card_upgrade.png recadrée par `node tools/slice-upgrade-cards.mjs`) ; les cartes de chaque upgrade et la prismatique en sont fabriquées au lancement (art/cardTextures.ts), affichées par scenes/LevelUpScene.ts.

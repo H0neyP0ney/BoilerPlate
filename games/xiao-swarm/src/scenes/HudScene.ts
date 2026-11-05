@@ -4,7 +4,8 @@ import { teleColor } from '../view/telegraph';
 import { latePack } from '../assets/latePack';
 import { COIN_KEY, ensureGemTextures, GEM_KEY } from '../art/gems';
 import { device, music, sfx, theme, toggleDevLog, DEV_TOOLS } from '@xiao/engine';
-import { PALETTE, SCENES, ptOn } from '../config';
+import { PALETTE, SCENES, VISUAL, ptOn } from '../config';
+import { toggleGroundVariant } from '../debugVisual';
 import type { AlienId } from '../data/aliens';
 import { defaultMoveLabels } from '../hotkeys';
 import { DIFFICULTY_LABEL_KEYS, type DifficultyLevel } from '../data/difficultyLevels';
@@ -19,7 +20,7 @@ import { TimelineHud, timelineBottom } from '../view/TimelineHud';
 import { UPGRADE_PINK } from '../view/GlobeGlitter';
 import { staleDropped } from '../dev/staleOverrides';
 import { buildScoreboard, scoreRows } from '../view/Scoreboard';
-import { iconCheat, iconClearTuto, iconCrowd, iconDifficulty, iconLog, makeSquareButton, VIEW_BORDER, VIEWER_BUTTONS } from '../dev/hudButtons';
+import { iconCheat, iconClearTuto, iconCrowd, iconDifficulty, iconGround, iconLog, makeSquareButton, VIEW_BORDER, VIEWER_BUTTONS } from '../dev/hudButtons';
 import type { GameScene } from './GameScene';
 import { fallbackSeen } from '../fallbackEvents';
 
@@ -215,6 +216,7 @@ export class HudScene extends Phaser.Scene {
         makeSquareButton(this, iconDifficulty, () => this.game_.toggleDifficultyPanel()),
         makeSquareButton(this, iconLog, () => toggleDevLog()), // console de log en jeu (aussi F4)
         makeSquareButton(this, iconClearTuto, () => this.game_.clearTutorial()), // tutoriel marqué fait
+        this.makeGroundButton(), // terrain : sol d'origine → v2 → v3 → v4 (texture + échelle)
       ];
       this.viewerBtns = VIEWER_BUTTONS.map((b) => makeSquareButton(this, b.icon, () => this.game_.openViewer(b.scene), VIEW_BORDER));
     }
@@ -730,6 +732,16 @@ ${t('roomPlayers', { players: g.playerCount })}`, // sur deux lignes, en bas à 
   }
 
   /** Bouton « curseurs » en haut à gauche : ouvre / ferme le menu Réglages (zoom du jeu, visuel, stats). */
+  /** Bouton Terrain (dev) : bascule entre les deux sols (texture + échelle, `toggleGroundVariant`) ; le chiffre du sol affiché est écrit sur l'icône. */
+  private makeGroundButton(): Phaser.GameObjects.Container {
+    const label = this.add
+      .text(0, 0, String(Math.round(VISUAL.groundVariant)), { fontFamily: theme.font, fontSize: '20px', fontStyle: 'bold', color: '#ffffff', stroke: '#1b2333', strokeThickness: 5 })
+      .setOrigin(0.5);
+    const btn = makeSquareButton(this, iconGround, () => label.setText(String(toggleGroundVariant())));
+    btn.add(label);
+    return btn;
+  }
+
   private makeDebugButton(): Phaser.GameObjects.Container {
     const c = this.add.container(0, 0);
     const g = this.add.graphics();

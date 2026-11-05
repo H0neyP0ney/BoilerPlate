@@ -31,6 +31,12 @@ export const iconClearTuto: Icon = (g) => {
   g.lineStyle(3.5, 0x7fe0a0, 1).beginPath().moveTo(-7, 0).lineTo(-2, 6).lineTo(8, -7).strokePath();
 };
 
+/** Terrain : un carré de sol orange à taches (le chiffre du sol choisi est écrit par-dessus, `HudScene`). */
+export const iconGround: Icon = (g) => {
+  g.fillStyle(0xd8642a, 1).fillRoundedRect(-13, -13, 26, 26, 4);
+  g.fillStyle(0xa8461c, 1).fillEllipse(-5, -6, 10, 6).fillEllipse(6, 5, 11, 7).fillEllipse(-7, 8, 6, 4);
+};
+
 /** Triche : un éclair. */
 export const iconCheat: Icon = (g) => {
   g.fillStyle(0xffd166, 1).fillTriangle(4, -14, -7, 3, 1, 3).fillTriangle(-4, 14, 7, -3, -1, -3).fillRect(-3, -3, 6, 6);

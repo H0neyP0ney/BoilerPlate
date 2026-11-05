@@ -2,7 +2,8 @@ import Phaser from 'phaser';
 import { sprites, theme } from '@xiao/engine';
 import { ALIENS } from '../data/aliens';
 import { CLASSES, type SoldierClassId } from '../data/classes';
-import { DEPTH, PALETTE, SCENES, VISUAL, VIEW_BG } from '../config';
+import { DEPTH, PALETTE, SCENES, VIEW_BG } from '../config';
+import { groundTexture } from '../view/ArenaView';
 import { checkbox, header, line, note, panel, select, slider } from '../dev/devUi';
 import { ScaleRef } from '../dev/scaleRef';
 import { Fx } from '../view/Fx';
@@ -333,11 +334,11 @@ const ITEMS: Item[] = [
     id: 'ground',
     group: 'Terrain',
     label: 'Sol (ground_tile)',
-    where: 'Texture qui se raccorde répétée sur la carte ; échelle réglable dans le menu Réglages (Visuel → Échelle du sol).',
+    where: 'Texture qui se raccorde répétée sur la carte ; échelle réglable dans le menu Réglages (Visuel : choix du sol 1 / 2 et échelle de chacun).',
     zoom: 0.5,
     build(s) {
-      s.track(s.add.tileSprite(0, 0, 900, 600, 'ground_tile').setTileScale(VISUAL.groundScale).setDepth(1));
-      s.track(s.add.text(0, 320, sizeOf(s, 'ground_tile'), { fontFamily: theme.font, fontSize: '16px', color: PALETTE.textDim }).setOrigin(0.5));
+      s.track(s.add.tileSprite(0, 0, 900, 600, groundTexture(s).key).setTileScale(groundTexture(s).scale).setDepth(1));
+      s.track(s.add.text(0, 320, sizeOf(s, groundTexture(s).key), { fontFamily: theme.font, fontSize: '16px', color: PALETTE.textDim }).setOrigin(0.5));
       return {};
     },
   },

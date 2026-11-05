@@ -17,8 +17,23 @@ const PRELOAD = 512;
 /** Au-delà de cette marge, les morceaux sont libérés (mémoire GPU sur mobile). */
 const UNLOAD = 1024;
 
-/** Texture de sol qui se raccorde (assets/manifest.ts) ; son échelle d'affichage est `VISUAL.groundScale` (config.ts). */
+/** Texture de sol d'origine (assets/manifest.ts) : sa présence décide du sol en texture plutôt que procédural. */
 const GROUND_TEXTURE = 'ground_tile';
+
+/** Sol choisi dans le menu Réglages (`VISUAL.groundVariant`) : clé de texture et échelle d'affichage ; retombe sur le sol d'origine si la texture choisie manque. */
+export function groundTexture(scene: Phaser.Scene): { key: string; scale: number } {
+  if (VISUAL.groundVariant >= 4 && scene.textures.exists('ground_tile_v4')) return { key: 'ground_tile_v4', scale: VISUAL.groundScaleV4 };
+  if (VISUAL.groundVariant >= 3 && scene.textures.exists('ground_tile_v3')) return { key: 'ground_tile_v3', scale: VISUAL.groundScaleV3 };
+  if (VISUAL.groundVariant >= 2 && scene.textures.exists('ground_tile_v2')) return { key: 'ground_tile_v2', scale: VISUAL.groundScaleV2 };
+  return { key: GROUND_TEXTURE, scale: VISUAL.groundScale };
+}
+
+/** Applique le sol choisi à un TileSprite (texture changée seulement si elle diffère). */
+export function applyGround(scene: Phaser.Scene, tile: Phaser.GameObjects.TileSprite): void {
+  const g = groundTexture(scene);
+  if (tile.texture.key !== g.key) tile.setTexture(g.key);
+  tile.setTileScale(g.scale);
+}
 
 /**
  * Affichage de la carte : sol en texture répétée sur la zone jouable (un seul TileSprite, quelle que soit
@@ -45,7 +60,7 @@ export class ArenaView {
       // Île carrée entourée d'eau animée : sol seulement dans la zone jouable (bords = `Arena.bounds`), côte irrégulière (plage, écume) juste au-delà.
       const b = { x: map.border, y: map.border, w: map.width - 2 * map.border, h: map.height - 2 * map.border };
       this.water = new ShoreWater(scene, b);
-      this.ground = scene.add.tileSprite(b.x, b.y, b.w, b.h, GROUND_TEXTURE).setOrigin(0).setDepth(DEPTH.ground);
+      this.ground = scene.add.tileSprite(b.x, b.y, b.w, b.h, groundTexture(scene).key).setOrigin(0).setDepth(DEPTH.ground);
     }
     this.features = this.tiled ? [] : buildGround(map);
     this.addDecor();
@@ -53,7 +68,7 @@ export class ArenaView {
 
   /** À appeler chaque frame avec la zone visible de la caméra. */
   update(view: Phaser.Geom.Rectangle): void {
-    this.ground?.setTileScale(VISUAL.groundScale);
+    if (this.ground) applyGround(this.scene, this.ground);
     this.water?.update(view, this.scene.time.now);
     for (const s of this.stains) s.img.setAlpha(VISUAL.stainAlpha);
     if (this.tiled) return;

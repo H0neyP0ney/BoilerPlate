@@ -418,8 +418,16 @@ export const CROWD: Record<CrowdKey, number> = { ...CROWD_DEFAULTS };
 
 /** Réglages visuels ajustables depuis le menu Réglages (dev). Ne touche pas à la simulation. */
 export const VISUAL_DEFAULTS = {
-  /** Échelle d'affichage de la texture de sol (1024 px × échelle). Plus petit = motif plus petit et plus répété. */
+  /** Texture de sol affichée : 1 = sol d'origine (`ground_tile`), 2 = ground v2 (`ground_tile_v2`), 3 = ground v2 adouci (`ground_tile_v3`), 4 = ground v2 un peu adouci (`ground_tile_v4`). Bouton Terrain du HUD (dev). */
+  groundVariant: 4,
+  /** Échelle d'affichage du sol d'origine (1024 px × échelle). Plus petit = motif plus petit et plus répété. */
   groundScale: 0.73,
+  /** Échelle d'affichage du ground v2 (1024 px × échelle). */
+  groundScaleV2: 0.73,
+  /** Échelle d'affichage du ground v3 (1024 px × échelle). */
+  groundScaleV3: 0.73,
+  /** Échelle d'affichage du ground v4 (1024 px × échelle). */
+  groundScaleV4: 0.8,
   /** Opacité des taches sombres (0 → 1). */
   stainAlpha: 0.6,
   /** Caméra : constante de temps du suivi de la squad (s) ; la caméra la rattrape en ~3 × ce temps. 0 = collée à la squad, plus grand = plus doux et plus en retard (0,13 s ≈ l'ancien 0,12 par image à 60 FPS). */

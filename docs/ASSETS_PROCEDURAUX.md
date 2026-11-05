@@ -97,6 +97,8 @@ Sprites recolorés, icônes générées, dessins de FX tracés par le code : à 
 | `aliens/golden.png` (alien doré) | planche du slime recolorée en jaune doré (`tools/hue-shift.mjs`) | `public/assets/aliens/` |
 | `aliens/fireballer.png` (fireballer) | planche de l'iceballer recolorée en orange | `public/assets/aliens/` |
 | planches des rhinos Braise / Givre (`boss_rhino_fire` / `_ice`) | planche du Rhino Alpha recolorée (`tools/hue-shift.mjs`) | `public/assets/aliens/` |
+| `ground/ground_v3.webp` (`ground_tile_v3`, sol n° 3 du bouton Terrain) | ground v2 adouci : `art-src/groundv2.png` en HSV, saturation × 0,8, luminosité × 0,85 (script Python ponctuel, source `art-src/groundv3.png`) ; essai de sol, à retirer si un autre sol est choisi | `public/assets/ground/` |
+| `ground/ground_v4.webp` (`ground_tile_v4`, sol n° 4 du bouton Terrain) | ground v2 un peu adouci : `art-src/groundv2.png` en HSV, saturation × 0,9, luminosité × 0,92 (script Python ponctuel, source `art-src/groundv4.png`) ; essai de sol, à retirer si un autre sol est choisi | `public/assets/ground/` |
 | `ui/powerups/electro.png` | icône du power-up Orbes électriques, générée par code (provisoire) | `public/assets/ui/powerups/` |
 | `ui/upgrades/goldDigger.png` | icône de l'upgrade Jackpot (id `goldDigger`) (pièce d'or et diamant vert), générée par `node tools/gen-upgrade-icons.mjs` (provisoire) | `public/assets/ui/upgrades/` |
 | Orbes électriques (power-up et rhinos jumeaux) | halo bleu, noyau blanc, éclairs et traînée tracés par le code | `WorldView.electricOrb` / `drawElectroOrbs` |

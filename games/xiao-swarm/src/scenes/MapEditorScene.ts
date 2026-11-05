@@ -3,7 +3,8 @@ import { clamp } from '@xiao/engine';
 import { MAP_ZONES, type ObstacleZone } from '../data/mapZones';
 import { ARENA_SIZE, makeArenaMap } from '../data/maps';
 import { OBSTACLES } from '../data/obstacles';
-import { SCENES, VISUAL, VIEW_BG } from '../config';
+import { SCENES, VIEW_BG } from '../config';
+import { groundTexture } from '../view/ArenaView';
 import { button, checkbox, header, line, note, panel, title } from '../dev/devUi';
 import { mapZonesSnippet, persistMapZones, resetMapZones, saveMapZonesToCode } from '../debugMapZones';
 
@@ -85,9 +86,9 @@ export class MapEditorScene extends Phaser.Scene {
     this.add.rectangle(W / 2, H / 2, W, H, 0x1a0f0c).setDepth(-3); // bord (lave) : hors de la zone jouable
     if (this.textures.exists('ground_tile')) {
       this.add
-        .tileSprite(B, B, W - 2 * B, H - 2 * B, 'ground_tile')
+        .tileSprite(B, B, W - 2 * B, H - 2 * B, groundTexture(this).key)
         .setOrigin(0)
-        .setTileScale(VISUAL.groundScale)
+        .setTileScale(groundTexture(this).scale)
         .setDepth(-2);
     } else {
       this.add.rectangle(W / 2, H / 2, W - 2 * B, H - 2 * B, 0x8a4a2a).setDepth(-2);

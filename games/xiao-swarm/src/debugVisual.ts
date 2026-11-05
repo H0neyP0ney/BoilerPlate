@@ -12,7 +12,10 @@ const STORAGE_KEY = 'xiao-debug-visual';
 
 const SPECS: { key: VisualKey; label: string; min: number; max: number; step: number; hint: string }[] = [
   { key: 'stainAlpha', label: 'Opacité des taches', min: 0, max: 1, step: 0.05, hint: 'Opacité des taches sombres sous les obstacles' },
-  { key: 'groundScale', label: 'Échelle du sol', min: 0.2, max: 2, step: 0.01, hint: 'Taille de la texture de sol à l\'écran (1024 px × échelle)' },
+  { key: 'groundScale', label: 'Échelle du sol d\'origine', min: 0.2, max: 2, step: 0.01, hint: 'Taille du sol d\'origine à l\'écran (1024 px × échelle)' },
+  { key: 'groundScaleV2', label: 'Échelle du sol v2', min: 0.2, max: 2, step: 0.01, hint: 'Taille du ground v2 à l\'écran (1024 px × échelle)' },
+  { key: 'groundScaleV3', label: 'Échelle du sol v3', min: 0.2, max: 2, step: 0.01, hint: 'Taille du ground v3 (v2 adouci) à l\'écran (1024 px × échelle)' },
+  { key: 'groundScaleV4', label: 'Échelle du sol v4', min: 0.2, max: 2, step: 0.01, hint: 'Taille du ground v4 (v2 un peu adouci) à l\'écran (1024 px × échelle)' },
   { key: 'camFollowTime', label: 'Caméra : temps de suivi (s)', min: 0, max: 1, step: 0.01, hint: 'Constante de temps du suivi de la squad : 0 = collée, plus grand = plus doux et plus en retard (la caméra rattrape en ~3 × ce temps)' },
   { key: 'camLookAhead', label: 'Caméra : avance (px)', min: 0, max: 400, step: 5, hint: 'Décalage de la caméra dans le sens de course de la squad (à vitesse normale) : on voit plus devant' },
   { key: 'camLookTime', label: 'Caméra : lissage de l\'avance (s)', min: 0.05, max: 2, step: 0.05, hint: 'Temps que met l\'avance à s\'installer ou à revenir quand la squad tourne ou s\'arrête' },
@@ -26,6 +29,16 @@ function save(): void {
   } catch {
     // stockage indisponible : les réglages ne survivent simplement pas au rechargement
   }
+}
+
+/**
+ * Bouton Terrain du HUD (dev) : passe d'un sol à l'autre (1 = sol d'origine → 2 = ground v2 → 3 = ground v2 adouci → 4 = ground v2 un peu adouci → 1 ; chacun avec son échelle, `groundScale` / `groundScaleV2` / `groundScaleV3` / `groundScaleV4`),
+ * mémorisé dans le navigateur comme les autres réglages visuels ; « Save (visuel) » du menu Réglages en fait le sol par défaut. Renvoie le sol choisi.
+ */
+export function toggleGroundVariant(): number {
+  VISUAL.groundVariant = VISUAL.groundVariant >= 4 ? 1 : Math.round(VISUAL.groundVariant) + 1;
+  save();
+  return VISUAL.groundVariant;
 }
 
 /** À appeler avant de créer la vue : réapplique les réglages mémorisés. */

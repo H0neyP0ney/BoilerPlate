@@ -6,6 +6,7 @@
     { "name": "swarm-alt", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "-w", "@xiao/swarm-attack", "--", "--port", "5175", "--strictPort"], "port": 5175 },
     { "name": "swarm-crazygames", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev:crazygames", "-w", "@xiao/swarm-attack", "--", "--port", "5176", "--strictPort"], "port": 5176 },
     { "name": "bench-report", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "docs/bench", "--port", "5190", "--strictPort"], "port": 5190 },
-    { "name": "starter", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "-w", "@xiao/starter", "--", "--port", "5180"], "port": 5180 }
+    { "name": "starter", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "-w", "@xiao/starter", "--", "--port", "5180"], "port": 5180 },
+    { "name": "farm", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "-w", "@xiao/mmo-farm", "--", "--port", "5185", "--strictPort"], "port": 5185 }
   ]
 }

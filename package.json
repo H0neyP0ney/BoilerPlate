@@ -11,7 +11,7 @@
     "dev:starter": "npm run dev -w @xiao/starter",
     "zip": "npm run zip -w @xiao/swarm-attack",
     "deploy": "node scripts/deploy.mjs",
-    "typecheck": "tsc -p packages/engine && tsc -p packages/engine/tsconfig.sim.json && tsc -p games/_starter && tsc -p games/xiao-swarm && tsc -p games/xiao-swarm/tsconfig.sim.json",
+    "typecheck": "tsc -p packages/engine && tsc -p packages/engine/tsconfig.sim.json && tsc -p games/_starter && tsc -p games/xiao-swarm && tsc -p games/xiao-swarm/tsconfig.sim.json && tsc -p games/mmo-farm",
     "new-game": "node scripts/new-game.mjs",
     "sim:headless": "npm run sim -w @xiao/swarm-attack --",
     "sim:net": "npm run sim:net -w @xiao/swarm-attack --",
@@ -24,7 +24,8 @@
     "build:poki": "bash scripts/build-poki.sh",
     "build:crazygames": "bash scripts/build-crazygames.sh",
     "dev:crazygames": "npm run dev:crazygames -w @xiao/swarm-attack",
-    "zip:crazygames": "npm run zip:crazygames -w @xiao/swarm-attack"
+    "zip:crazygames": "npm run zip:crazygames -w @xiao/swarm-attack",
+    "dev:farm": "npm run dev -w @xiao/mmo-farm"
   },
   "devDependencies": {
     "basic-ftp": "^6.2.1",

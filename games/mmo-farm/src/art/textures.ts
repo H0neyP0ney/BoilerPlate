@@ -1,5 +1,6 @@
 import { blob, makeCanvas, paint, star, type Ctx } from './draw';
-import { portraitCanvas } from './characters';
+import { CLASS_IDS, type ClassId } from '../data/classes';
+import { modelPortrait } from '../render/portrait';
 
 /**
  * Images 2D dessinées par le code (PROVISOIRES : liste dans README.md § Assets provisoires) : icônes de la barre
@@ -8,7 +9,8 @@ import { portraitCanvas } from './characters';
 
 /** Icônes des sorts (data URL), par clé `icon_*`. */
 export const ICONS: Record<string, string> = {};
-export let PORTRAIT = '';
+/** Portrait de chaque classe (rendu de son modèle 3D). */
+export const PORTRAITS = {} as Record<ClassId, string>;
 
 /** Point lumineux blanc (particules, halos). */
 export function dotCanvas(): HTMLCanvasElement {
@@ -79,20 +81,129 @@ function makeIcons(): void {
     paint(ctx, '#fff3b0', '#8a3410', 2.5);
     blob(ctx, 24, 25, 5, '#ffffff');
   });
-  icon('icon_frost', ['#7ad8ff', '#2a78c8'], (ctx) => {
+  // vortex arcanique (le sort garde l'id `frost`) : trois bras de spirale blancs sur fond violet
+  icon('icon_frost', ['#c79bff', '#4a1fa8'], (ctx) => {
     ctx.lineCap = 'round';
-    for (const [w, c] of [[7, '#0f3e78'], [3.5, '#ffffff']] as const) {
+    for (const [w, c] of [[7, '#2a0a52'], [3.5, '#ffffff']] as const) {
       ctx.lineWidth = w;
       ctx.strokeStyle = c;
       for (let i = 0; i < 3; i++) {
-        const a = (i / 3) * Math.PI + Math.PI / 2;
+        const a0 = (i / 3) * Math.PI * 2;
         ctx.beginPath();
-        ctx.moveTo(24 + Math.cos(a) * 15, 25 + Math.sin(a) * 15);
-        ctx.lineTo(24 - Math.cos(a) * 15, 25 - Math.sin(a) * 15);
+        for (let k = 0; k <= 20; k++) {
+          const u = k / 20;
+          const r = 3 + u * 14;
+          const a = a0 + u * 3;
+          ctx.lineTo(24 + Math.cos(a) * r, 25 + Math.sin(a) * r);
+        }
         ctx.stroke();
       }
     }
-    blob(ctx, 24, 25, 3.5, '#bff0ff');
+    blob(ctx, 24, 25, 3.5, '#f3dcff');
+  });
+  // ---- Blade
+  /** Lame stylisée (le long de +y depuis l'origine, poignée en bas). */
+  const blade = (ctx: Ctx, len: number): void => {
+    ctx.beginPath();
+    ctx.moveTo(-3, 0);
+    ctx.lineTo(-3, -len + 6);
+    ctx.lineTo(0, -len);
+    ctx.lineTo(3.4, -len + 7);
+    ctx.lineTo(3.4, 0);
+    ctx.closePath();
+    paint(ctx, '#ffffff', '#1a1030', 2.5);
+    ctx.fillStyle = '#9fe0ff';
+    ctx.fillRect(1, -len + 8, 1.6, len - 10);
+    ctx.beginPath();
+    ctx.roundRect(-6.5, 0, 13, 3.5, 1.5);
+    paint(ctx, '#ffd34f', '#1a1030', 2);
+    ctx.beginPath();
+    ctx.roundRect(-2.2, 3.5, 4.4, 9, 1.5);
+    paint(ctx, '#c8262e', '#1a1030', 2);
+  };
+  icon('icon_slash', ['#ff7a6a', '#b0242e'], (ctx) => {
+    for (const a of [-0.65, 0.65]) {
+      ctx.save();
+      ctx.translate(24 - Math.sin(a) * 9, 37);
+      ctx.rotate(a);
+      blade(ctx, 28);
+      ctx.restore();
+    }
+  });
+  icon('icon_dash', ['#6a7cff', '#2a1a8a'], (ctx) => {
+    // traits de vitesse, silhouette qui file, lame
+    ctx.lineCap = 'round';
+    for (const [y, x0, w] of [[14, 6, 14], [22, 4, 18], [30, 7, 12]] as const) {
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath();
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x0 + w, y);
+      ctx.stroke();
+    }
+    ctx.save();
+    ctx.translate(30, 40);
+    ctx.rotate(0.9);
+    blade(ctx, 26);
+    ctx.restore();
+    ctx.beginPath();
+    ctx.moveTo(26, 10);
+    ctx.lineTo(42, 18);
+    ctx.lineTo(28, 25);
+    ctx.closePath();
+    paint(ctx, '#ffd34f', '#1a1030', 2.5);
+  });
+  icon('icon_whirl', ['#58e0c8', '#16708a'], (ctx) => {
+    // spirale de vent et deux lames en croix au centre
+    ctx.lineCap = 'round';
+    for (const [w, c] of [[7, '#0c3a4a'], [3.5, '#ffffff']] as const) {
+      ctx.lineWidth = w;
+      ctx.strokeStyle = c;
+      ctx.beginPath();
+      for (let i = 0; i <= 40; i++) {
+        const a = i * 0.32;
+        const rr = 4 + i * 0.45;
+        const px = 24 + Math.cos(a) * rr;
+        const py = 25 + Math.sin(a) * rr * 0.8;
+        if (i) ctx.lineTo(px, py);
+        else ctx.moveTo(px, py);
+      }
+      ctx.stroke();
+    }
+    blob(ctx, 24, 25, 3.5, '#d8fff4');
+  });
+  icon('icon_barrier', ['#9a5cff', '#2a0c60'], (ctx) => {
+    // dôme violet translucide posé sur son anneau, reflet et éclats d'impact
+    ctx.beginPath();
+    ctx.arc(24, 31, 17, Math.PI, 0);
+    ctx.closePath();
+    paint(ctx, 'rgba(215,180,255,.55)', '#ffffff', 2.5);
+    ctx.beginPath();
+    ctx.ellipse(24, 31, 17, 4.5, 0, 0, Math.PI * 2);
+    paint(ctx, 'rgba(120,60,220,.8)', '#ffffff', 2);
+    ctx.strokeStyle = 'rgba(255,255,255,.85)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(24, 31, 11.5, Math.PI * 1.15, Math.PI * 1.45);
+    ctx.stroke();
+    for (const [x, y] of [[7, 13], [41, 13], [24, 7]] as const) blob(ctx, x, y, 2, '#ffe9ff');
+  });
+  icon('icon_root', ['#7a4bd8', '#1c0a48'], (ctx) => {
+    // deux anneaux de chaîne violets qui enserrent une petite silhouette
+    blob(ctx, 24, 24, 7, '#ffd9f2');
+    ctx.lineWidth = 4;
+    for (const [ry, col] of [[19, '#e9c8ff'], [29, '#c77dff']] as const) {
+      ctx.strokeStyle = '#1c0a48';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.ellipse(24, ry, 16, 6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.ellipse(24, ry, 16, 6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   });
   icon('icon_mind', ['#b46cff', '#4a1aa0'], (ctx) => {
     // un œil violet au centre d'ondes psychiques
@@ -114,5 +225,5 @@ function makeIcons(): void {
 
 export function makeTextures(): void {
   makeIcons();
-  PORTRAIT = portraitCanvas().toDataURL();
+  for (const c of CLASS_IDS) PORTRAITS[c] = modelPortrait(c);
 }

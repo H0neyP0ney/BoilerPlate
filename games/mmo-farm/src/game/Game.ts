@@ -1,16 +1,21 @@
-import { Mesh, MeshBasicMaterial, RingGeometry, type Sprite, Vector3 } from 'three';
+import { type Group, Mesh, MeshBasicMaterial, RingGeometry, type Sprite, Vector3 } from 'three';
 import { CAMP, CHEATS, COLORS, PLAYER } from '../config';
-import { MOBS } from '../data/mobs';
+import { CLASS_IDS, CLASSES, type ClassId } from '../data/classes';
+import { AGGRESSIVE_SHARE, MOBS } from '../data/mobs';
 import { xpForKill } from '../data/progression';
 import { SPAWNS } from '../data/spawns';
-import { SPELLS, type SpellId } from '../data/spells';
+import type { ActiveBuff } from '../data/buffs';
+import { BARRIER, BLINK_HASTE, DASH, NOVA_CAST, SPELLS, type SpellDef, type SpellId, WHIRL } from '../data/spells';
+import { Net } from '../net/Net';
+import { type CastMsg, type MobRow, type NetMsg, PARTY_XP_RANGE, type PlayerState, PROTOCOL, SEND_RATE } from '../net/protocol';
 import { Fx } from '../render/Fx';
 import { Stage } from '../render/Stage';
 import { Hud } from '../ui/Hud';
 import { rand } from '../util';
+import { actionOf, SLOT_ACTIONS } from './bindings';
 import { Keys } from './Keys';
 import { Mob, type MobHost } from './Mob';
-import { BLINK, Player } from './Player';
+import { BLINK, Player, SWING_HIT } from './Player';
 import { World, type Zone } from './World';
 
 interface Bolt {
@@ -19,6 +24,27 @@ interface Bolt {
   pos: Vector3;
   target: Mob;
   damage: number;
+  /** Trait de son propre perso (il inflige les dégâts) ; sinon simple effet. */
+  local: boolean;
+}
+
+/** Barrière psychique posée au sol : dôme qui repousse et blesse les mobs qui le touchent. */
+interface Barrier {
+  x: number;
+  y: number;
+  r: number;
+  left: number;
+  /** Barrière de son propre perso : elle seule inflige les dégâts (le recul est appliqué par qui fait vivre les mobs). */
+  owner: boolean;
+  dome: Mesh;
+  edge: Mesh;
+  /** Coquille lumineuse autour du dôme et halo au centre (bloom). */
+  shell: Mesh;
+  halo: Sprite;
+  /** Temps restant avant qu'un mob puisse être retouché, et éclat du dôme après un choc (1 → 0). */
+  hit: Map<Mob, number>;
+  flash: number;
+  age: number;
 }
 
 interface FrostZone {
@@ -28,16 +54,70 @@ interface FrostZone {
   left: number;
   tick: number;
   damage: number;
+  /** Zone de son propre perso : elle seule inflige les dégâts (le ralentissement vaut pour toutes). */
+  owner: boolean;
   disc: Mesh;
   edge: Mesh;
+  /** Disques à spirale qui tournent (vortex) et lueur du centre. */
+  swirls: Mesh[];
+  core: Sprite;
+  spin: number;
 }
 
 /** Multiplicateur de la zone de sélection d'un mob au clic / survol (par rapport à sa hitbox). */
 const PICK_MUL = 2;
+/** Smartcast : un sort ciblé lancé au clavier prend le mob le plus proche du curseur, à cette distance au plus (au sol, unités du monde). */
+const SMARTCAST_RADIUS = 100;
 /** Après une téléportation : suivi ralenti pendant `time` s, la caméra glisse au lieu de sauter. */
+/**
+ * Vortex arcanique (sort `frost`) : couleurs, disques à spirale (taille relative, vitesse de rotation en rad/s, négatif =
+ * sens inverse) et particules émises par seconde (aspirées en tournant / qui montent du centre).
+ */
+const VORTEX = {
+  base: 0x2a0a52,
+  edge: 0xc77dff,
+  core: 0xb46bff,
+  layers: [
+    { color: 0x8a3cff, size: 1, speed: 1.6, opacity: 0.75 },
+    { color: 0xd47bff, size: 0.78, speed: 2.6, opacity: 0.85 },
+    { color: 0xffffff, size: 0.5, speed: -3.4, opacity: 0.5 },
+  ],
+  swirlParticles: 70,
+  riseParticles: 22,
+} as const;
 const BLINK_CAMERA = { follow: 0.2, time: 1.2 } as const;
 
-const ZONE_NAMES: Record<Zone, string> = { camp: 'Camp des voyageurs', prairie: 'Prairie de Verdelune', forest: 'Forêt de Sombrefeuille' };
+/** Gerbe de projectiles du R : nombre, étalement des départs (s), durée du vol (s), écart des arcs. */
+const MIND_VOLLEY = { count: 14, spread: 0.14, fly: 0.22, bend: 45 };
+
+/** Nom du joueur, mémorisé dans le navigateur. */
+const NAME_KEY = 'mmo-farm:name';
+/** Classe choisie, mémorisée dans le navigateur (absente : écran de choix au premier lancement). */
+const CLASS_KEY = 'mmo-farm:class';
+
+function storedClass(): ClassId | null {
+  try {
+    const c = localStorage.getItem(CLASS_KEY) as ClassId | null;
+    return c && CLASS_IDS.includes(c) ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Un autre joueur sans nouvelles depuis ce délai (s) disparaît (son départ n'a pas été signalé). */
+const REMOTE_TIMEOUT = 8;
+
+function storedName(): string {
+  try {
+    const n = localStorage.getItem(NAME_KEY);
+    if (n) return n;
+  } catch {
+    // stockage indisponible (navigation privée) : nom au hasard
+  }
+  return `Mage${Math.floor(1000 + Math.random() * 9000)}`;
+}
+
+const ZONE_NAMES: Record<Zone, string> = { camp: "Travelers' Camp", prairie: 'Moonvale Meadow', forest: 'Shadeleaf Forest' };
 
 /** Le jeu : état, entrées (clavier, souris, caméra), sorts, combat, boucle. */
 export class Game implements MobHost {
@@ -46,17 +126,30 @@ export class Game implements MobHost {
   readonly player: Player;
   readonly mobs: Mob[] = [];
   readonly hud: Hud;
+  readonly net = new Net();
+  /** Persos des autres joueurs du groupe, par id réseau. */
+  readonly remotes = new Map<string, Player>();
+  /** Tous les persos (le sien en premier), refait à chaque image. */
+  players: Player[] = [];
+  private readonly mobById = new Map<number, Mob>();
+  private sendT = 0;
+  private mobSendT = 0;
+  private versionWarned = false;
   target: Mob | null = null;
   hover: Mob | null = null;
   /** Auto-attaque de la cible en cours. */
   attacking = false;
+  /** Élan du Blink : dernière position de chaque perso, pour orienter les traits de vitesse. */
+  private readonly hasteLast = new WeakMap<Player, { x: number; y: number }>();
   /** Sort lancé depuis la barre (clic) en attente d'un point visé. */
   aiming: SpellId | null = null;
   /** Destination d'un clic gauche au sol. */
   moveTarget: { x: number; y: number } | null = null;
   /** Sort sur cible demandé hors de portée : le mage s'approche puis le lance. */
   pendingCast: SpellId | null = null;
-  readonly cooldowns: Record<SpellId, number> = { attack: 0, blink: 0, nova: 0, frost: 0, mind: 0 };
+  readonly cooldowns = Object.fromEntries(Object.keys(SPELLS).map((id) => [id, 0])) as Record<SpellId, number>;
+  /** Tornade de son perso : temps avant le prochain coup. */
+  private whirlTick = 0;
   now = 0;
   zone: Zone = 'camp';
 
@@ -64,6 +157,11 @@ export class Game implements MobHost {
   private readonly keys: Keys;
   private bolts: Bolt[] = [];
   private zones: FrostZone[] = [];
+  private barriers: Barrier[] = [];
+  /** Étourdissement : anneau violet au sol sous chaque mob étourdi (créé au début, retiré à la fin). */
+  private readonly stunRings = new Map<Mob, { ring: Mesh; disc: Mesh; halo: Sprite; crown: Mesh }>();
+  /** Arcane Bind : nuage d'orage au-dessus de chaque mob entravé (jusqu'à `until`), qui le martèle d'éclairs. */
+  private readonly bindClouds = new Map<Mob, { cloud: Group; next: number; born: number; until: number }>();
   /** Clic gauche maintenu au sol : la destination suit le curseur. */
   private moveHeld = false;
   /** Clic droit maintenu : la caméra tourne. */
@@ -72,6 +170,8 @@ export class Game implements MobHost {
   private stuckT = 0;
   /** Temps restant de la pause de lancement de sort (PLAYER.castPause). */
   private castLockT = 0;
+  /** Étincelles de la flamme du bâton à émettre (accumulateur). */
+  private flameAcc = 0;
   private cameraT = 0;
   private markT = 0;
   private pointer = { x: 0, y: 0, over: false };
@@ -86,9 +186,23 @@ export class Game implements MobHost {
     this.stage = new Stage(parent);
     this.stage.buildWorld(this.world);
     this.fx = new Fx(this.stage.scene);
-    this.player = new Player(this.stage.scene, CAMP.x + 40, CAMP.y);
-    for (const group of SPAWNS) for (let i = 0; i < group.count; i++) this.mobs.push(new Mob(this.stage.scene, MOBS[group.species], group));
+    const cls = storedClass();
+    this.player = new Player(this.stage.scene, CAMP.x + 40, CAMP.y, 'local', storedName(), false, cls ?? 'mage');
+    this.players = [this.player];
+    // mobs créés dans le même ordre chez tous les joueurs : mêmes ids partout
+    // un mob sur 1 / AGGRESSIVE_SHARE de chaque espèce est agressif (compteur par espèce : même tirage chez tous)
+    const every = Math.round(1 / AGGRESSIVE_SHARE);
+    const seen: Record<string, number> = {};
+    for (const group of SPAWNS) {
+      for (let i = 0; i < group.count; i++) {
+        const n = (seen[group.species] = (seen[group.species] ?? 0) + 1);
+        this.mobs.push(new Mob(this.stage.scene, MOBS[group.species], group, n % every === 2 % every));
+      }
+    }
+    for (const m of this.mobs) this.mobById.set(m.id, m);
     this.hud = new Hud(this);
+    if (!cls) this.hud.toggleClasses(true, true);
+    this.setupNet();
 
     const ring = (inner: number, color: number, opacity: number): Mesh => {
       const m = this.fx.flat('ring', color, opacity, false, 1.2);
@@ -112,7 +226,7 @@ export class Game implements MobHost {
     c.addEventListener('pointerleave', () => (this.pointer.over = false));
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.stage.zoom(Math.sign(e.deltaY));
+      this.stage.zoom(-Math.sign(e.deltaY)); // molette vers le bas = zoom avant (sens inversé à la demande)
     }, { passive: false });
     window.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -123,13 +237,28 @@ export class Game implements MobHost {
 
   /** Démarre la boucle d'affichage. */
   start(): void {
+    // dernier rendu (horloge de performance.now) et temps déjà rattrapé sans rendu
+    let framed = 0;
+    let caught = 0;
     const frame = (t: number): void => {
       const dt = this.last ? Math.min(0.05, (t - this.last) / 1000) : 1 / 60;
       this.last = t;
+      framed = performance.now();
       this.step(dt);
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
+    // onglet caché ou en arrière-plan en groupe : le navigateur coupe requestAnimationFrame, mais le jeu doit
+    // continuer (le chef fait vivre les mobs de tout le monde) ; les minuteries des onglets cachés sont ralenties
+    // (~1 / s) : on rattrape le temps écoulé par pas de 50 ms, sans rendu
+    setInterval(() => {
+      const t = performance.now();
+      if (!this.net.online || t - framed < 300) return;
+      const from = Math.max(framed, caught);
+      for (let left = Math.min(2, (t - from) / 1000); left > 0; left -= 0.05) this.step(Math.min(0.05, left), false);
+      caught = t;
+      this.last = 0;
+    }, 100);
   }
 
   project(p: Vector3): { x: number; y: number } | null {
@@ -145,15 +274,118 @@ export class Game implements MobHost {
       else this.selectTarget(null);
       return;
     }
-    if (key === 'h') return this.hud.toggleHelp();
-    if (key === 'tab') return this.cycleTarget();
-    for (const spell of Object.values(SPELLS)) {
-      if (spell.key === key) {
-        this.castSpell(spell.id);
-        return;
+    const action = actionOf(key);
+    if (action === 'help') return this.hud.toggleHelp();
+    if (action === 'keys') {
+      this.keys.clear();
+      return this.hud.toggleKeys();
+    }
+    if (action === 'jump') {
+      if (this.player.jump()) {
+        this.fx.burst(this.player.x, 4 + this.player.z, this.player.y, 0xe8d8b0, 8, 70, 300, 0.6);
+        this.net.broadcast({ t: 'j' });
+      }
+      return;
+    }
+    if (action === 'target') return this.cycleTarget();
+    const slot = action ? SLOT_ACTIONS.indexOf(action) : -1;
+    const id = slot >= 0 ? this.bar[slot] : undefined;
+    if (!id) return;
+    // smartcast : un sort ciblé part sur le mob proche du curseur ; aucun mob près du curseur = rien ne part
+    // (même avec une cible déjà sélectionnée), le cercle rouge montre la zone fouillée
+    if (SPELLS[id].aim === 'target') {
+      const m = this.mobNearPointer();
+      if (m) this.selectTarget(m);
+      else return this.showSmartcastMiss();
+    }
+    this.castSpell(id);
+  };
+
+  /**
+   * Aucun mob trouvé près du curseur : un cercle rouge au sol part du point visé et grossit jusqu'à la zone
+   * fouillée (`SMARTCAST_RADIUS`), puis s'efface.
+   */
+  private showSmartcastMiss(): void {
+    if (!this.pointer.over || this.rotating) return;
+    const g = this.groundUnderPointer();
+    if (!g) return;
+    const ring = this.fx.flat('ring', 0xff3b3b, 0.9, false, 1.2);
+    ring.geometry = new RingGeometry(1 - 5 / SMARTCAST_RADIUS, 1, 72);
+    const fill = this.fx.flat('disc', 0xff3b3b, 0.14, false, 1.1);
+    for (const m of [ring, fill]) {
+      m.position.x = g.x;
+      m.position.z = g.y;
+    }
+    this.fx.animate(
+      0.5,
+      (k) => {
+        const grow = Math.min(1, k / 0.55);
+        const r = SMARTCAST_RADIUS * (0.12 + 0.88 * (1 - (1 - grow) * (1 - grow)));
+        ring.scale.set(r, r, 1);
+        fill.scale.setScalar(r);
+        const o = k < 0.75 ? 1 : 1 - (k - 0.75) / 0.25;
+        (ring.material as MeshBasicMaterial).opacity = 0.9 * o;
+        (fill.material as MeshBasicMaterial).opacity = 0.14 * o;
+      },
+      () => {
+        ring.geometry.dispose();
+        this.fx.dispose(ring);
+        this.fx.dispose(fill);
+      },
+    );
+  }
+
+  /** Mob sous le curseur, sinon le plus proche du point du sol visé (à `SMARTCAST_RADIUS` de son bord au plus). */
+  private mobNearPointer(): Mob | null {
+    if (!this.pointer.over || this.rotating) return null;
+    const direct = this.pickMob(this.pointer.x, this.pointer.y);
+    if (direct) return direct;
+    const g = this.groundUnderPointer();
+    if (!g) return null;
+    let best: Mob | null = null;
+    let bestD = SMARTCAST_RADIUS;
+    for (const m of this.mobs) {
+      if (!m.alive) continue;
+      const d = Math.hypot(m.x - g.x, m.y - g.y) - m.def.radius * m.def.scale;
+      if (d < bestD) {
+        best = m;
+        bestD = d;
       }
     }
-  };
+    return best;
+  }
+
+  /** Barre d'action de sa classe (attaque de base puis sorts). */
+  get bar(): SpellId[] {
+    return CLASSES[this.player.cls].bar;
+  }
+
+  /** Attaque de base de sa classe. */
+  private get attackSpell(): SpellDef {
+    return SPELLS[this.bar[0]];
+  }
+
+  /** Portée d'un sort sur un mob : jusqu'au bord du mob (compte pour la mêlée). */
+  private reach(spell: SpellDef, m: Mob): number {
+    return spell.range + m.def.radius * m.def.scale;
+  }
+
+  /** Change de classe (niveau et XP gardés) ; mémorisé. */
+  setClass(cls: ClassId): void {
+    const pl = this.player;
+    try {
+      localStorage.setItem(CLASS_KEY, cls);
+    } catch {
+      // stockage indisponible
+    }
+    if (cls === pl.cls) return;
+    pl.setClass(cls);
+    this.aiming = null;
+    this.pendingCast = null;
+    this.hud.rebuildBar();
+    this.fx.ring(pl.x, pl.y, 60, 0xffffff, 400);
+    this.fx.burst(pl.x, 30 + pl.z, pl.y, 0xffe08a, 24, 140, 450, 0.9);
+  }
 
   /** Point du sol sous le pointeur, en coordonnées du plan. */
   private groundUnderPointer(): { x: number; y: number } | null {
@@ -216,7 +448,7 @@ export class Game implements MobHost {
     this.stuckT = 0;
     this.attacking = false;
     this.pendingCast = null;
-    this.fx.ring(x, y, 16, 0xffffff, 350, 3);
+    this.fx.moveMarker(x, y);
   }
 
   /** Mob sous un point de l'écran : rayon de la caméra contre une sphère autour du corps (ou l'ombre au sol). */
@@ -269,16 +501,16 @@ export class Game implements MobHost {
     const spell = SPELLS[id];
     const pl = this.player;
     if (pl.dead) return;
-    if (id === 'attack') {
+    if (spell.auto) {
       if (!this.target) this.cycleTarget();
       if (this.target) {
         this.attacking = true;
         this.moveTarget = null;
-      } else this.hud.message('Aucune cible');
+      } else this.hud.message('No target');
       return;
     }
-    if (this.cooldowns[id] > 0) return this.hud.message('Pas encore prêt');
-    if (!CHEATS.infiniteMana && pl.mp < spell.mana) return this.hud.message('Pas assez de mana');
+    if (this.cooldowns[id] > 0) return this.hud.message('Not ready yet');
+    if (!CHEATS.infiniteMana && pl.mp < spell.mana) return this.hud.message('Not enough mana');
 
     let point = { x: pl.x, y: pl.y };
     if (spell.aim === 'cursor') {
@@ -287,8 +519,8 @@ export class Game implements MobHost {
       point = this.clampToRange(raw, spell.range);
     } else if (spell.aim === 'target') {
       const t = this.target;
-      if (!t || !t.alive) return this.hud.message('Aucune cible');
-      if (Math.hypot(t.x - pl.x, t.y - pl.y) > spell.range) {
+      if (!t || !t.alive) return this.hud.message('No target');
+      if (Math.hypot(t.x - pl.x, t.y - pl.y) > this.reach(spell, t)) {
         // trop loin : on marche vers la cible, le sort partira à portée (voir step)
         this.pendingCast = id;
         this.moveTarget = null;
@@ -301,12 +533,21 @@ export class Game implements MobHost {
     if (!CHEATS.infiniteMana) pl.mp -= spell.mana;
     this.cooldowns[id] = spell.cooldown;
     pl.faceToward(point.x, point.y);
-    this.castLockT = PLAYER.castPause;
+    // la tornade et la ruée ne figent pas le perso (il tourne en marchant, la ruée le déplace)
+    if (id === 'nova') this.castLockT = NOVA_CAST.windup + 0.15; // immobile pendant la préparation et le coup au sol
+    else if (id !== 'whirl' && id !== 'dash') {
+      this.castLockT = PLAYER.castPause;
+      pl.castPose();
+    }
 
-    if (id === 'blink') this.blink(point.x, point.y);
-    else if (id === 'nova') this.nova();
-    else if (id === 'frost') this.frost(point.x, point.y);
-    else if (id === 'mind' && this.target) this.mindBlast(this.target);
+    if (id === 'dash' && this.target) this.dash(pl, this.target);
+    else if (id === 'whirl') this.whirl(pl, true);
+    else if (id === 'blink') this.blink(point.x, point.y);
+    else if (id === 'nova') this.nova(pl, true);
+    else if (id === 'frost') this.frost(point.x, point.y, true);
+    else if (id === 'barrier') this.barrier(pl.x, pl.y, true);
+    else if (id === 'mind' && this.target) this.mindBlast(pl, this.target, true);
+    else if (id === 'root' && this.target) this.bind(pl, this.target, true);
   }
 
   private clampToRange(p: { x: number; y: number }, range: number): { x: number; y: number } {
@@ -327,22 +568,40 @@ export class Game implements MobHost {
     // recule le long du trajet tant que l'arrivée est dans un obstacle
     let tx = x;
     let ty = y;
-    for (let i = 0; i < 10 && this.world.blocked(tx, ty, PLAYER.radius); i++) {
+    for (let i = 0; i < 10 && this.world.blockedAt(tx, ty, PLAYER.radius, pl.z); i++) {
       tx += (pl.x - tx) * 0.15;
       ty += (pl.y - ty) * 0.15;
     }
-    const dest = this.world.resolve(tx, ty, PLAYER.radius);
+    const dest = this.world.move(tx, ty, PLAYER.radius, pl.z);
     const from = { x: pl.x, y: pl.y };
+    this.net.broadcast({ t: 'c', s: 'blink', fx: Math.round(from.x), fy: Math.round(from.y), x: Math.round(dest.x), y: Math.round(dest.y) });
     // tout déplacement en cours s'arrête : il faut recliquer (ou tenir ZQSD) pour repartir
     this.moveTarget = null;
     this.moveHeld = false;
     this.pendingCast = null;
     this.attacking = false;
-    // la position change tout de suite (jeu) ; l'affichage : disparition → éclair → réapparition (Player.updateView)
-    pl.x = dest.x;
-    pl.y = dest.y;
+    this.blinkFx(pl, from, dest);
+    // la caméra ne recentre pas d'un coup : elle rejoint le mage en douceur
+    this.stage.followMul = BLINK_CAMERA.follow;
+    this.cameraT = BLINK_CAMERA.time;
+  }
+
+  /**
+   * Téléportation d'un perso (le sien ou celui d'un autre joueur) : la position change tout de suite,
+   * l'affichage enchaîne disparition → éclair → réapparition (Player.updateView), avec deux rémanences bleues.
+   */
+  private blinkFx(pl: Player, from: { x: number; y: number }, dest: { x: number; y: number }): void {
+    // rémanences bleues : une reste au départ puis explose, une apparaît à l'arrivée avant le mage
+    pl.model.root.updateMatrixWorld(true);
+    this.afterimage(pl, from.x, from.y, 0, 0.42);
+    pl.x = pl.netX = dest.x;
+    pl.y = pl.netY = dest.y;
     pl.startBlink(from.x, from.y);
+    pl.hasteT = BLINK_HASTE.time;
+    this.afterimage(pl, dest.x, dest.y, BLINK.out, BLINK.gap + 0.04);
     this.fx.burst(from.x, 34, from.y, 0x6ec8ff, 18, 120, 350, 0.8);
+    // fumée de dessin animé là où le perso disparaît (boules unies blanches et bleu clair, sans texture)
+    this.fx.toonSmoke(from.x, 34 + pl.z, from.y);
     setTimeout(() => {
       this.fx.lightning(new Vector3(from.x, 36, from.y), new Vector3(dest.x, 36, dest.y), 320);
       this.fx.ring(from.x, from.y, 34, 0x6ec8ff, 250, 4);
@@ -351,48 +610,339 @@ export class Game implements MobHost {
       this.fx.burst(dest.x, 34, dest.y, 0x9fdcff, 22, 160, 400, 0.9);
       this.fx.ring(dest.x, dest.y, 44, 0x6ec8ff, 300, 4);
     }, (BLINK.out + BLINK.gap) * 1000);
-    // la caméra ne recentre pas d'un coup : elle rejoint le mage en douceur
-    this.stage.followMul = BLINK_CAMERA.follow;
-    this.cameraT = BLINK_CAMERA.time;
   }
 
-  private nova(): void {
+  /** Buffs / debuffs actifs de son perso (barre sous le portrait). */
+  activeBuffs(): ActiveBuff[] {
     const pl = this.player;
-    const spell = SPELLS.nova;
-    this.fx.nova(pl.x, pl.y, spell.radius);
-    this.stage.shake(120, 0.004);
-    for (const m of this.mobsInRadius(pl.x, pl.y, spell.radius)) {
-      this.damageMob(m, this.spellDamage(spell.dmgMul));
-      if (m.alive && Math.random() < spell.stunChance) m.stun(spell.stunTime);
+    const list: ActiveBuff[] = [];
+    if (pl.dead) return list;
+    if (pl.hasteT > 0) list.push({ id: 'haste', left: pl.hasteT, total: BLINK_HASTE.time });
+    if (pl.spinning) list.push({ id: 'whirl', left: pl.spinLeft, total: SPELLS.whirl.duration });
+    return list;
+  }
+
+  /** Élan après un Blink (tous les joueurs) : paillettes dorées et bleutées qui scintillent autour du perso et traînent derrière lui. */
+  private updateHaste(dt: number): void {
+    for (const p of this.players) {
+      if (p.hasteT <= 0) continue;
+      p.hasteT = p.dead ? 0 : p.hasteT - dt;
+      // sens du déplacement (d'après la position précédente) : les traits filent vers l'arrière ; à l'arrêt ils montent
+      const last = this.hasteLast.get(p) ?? { x: p.x, y: p.y };
+      const mx = p.x - last.x;
+      const my = p.y - last.y;
+      const ml = Math.hypot(mx, my);
+      this.hasteLast.set(p, { x: p.x, y: p.y });
+      const moving = ml > 0.5 * dt * 60 * 0.2;
+      const dir = moving ? new Vector3(-mx / ml, 0, -my / ml) : new Vector3(0, 1, 0);
+      // moins de traits sur la dernière demi-seconde : l'effet s'éteint au lieu de couper net
+      const n = BLINK_HASTE.sparkles * dt * Math.min(1, p.hasteT / 0.5);
+      for (let k = n; k > 0; k--) {
+        if (k < 1 && Math.random() > k) break;
+        const a = Math.random() * Math.PI * 2;
+        const r = rand(8, 24);
+        const roll = Math.random();
+        const color = roll < 0.5 ? 0x1f6bff : roll < 0.9 ? 0x2f9cff : 0x7fd0ff;
+        const at = new Vector3(p.x + Math.cos(a) * r, p.z + rand(4, 62), p.y + Math.sin(a) * r);
+        if (moving) this.fx.streak(at, dir, rand(26, 60), color, rand(0.22, 0.4), rand(40, 110), 2.4);
+        else this.fx.streak(at, dir, rand(10, 22), color, rand(0.3, 0.5), rand(30, 70), 1.8);
+      }
     }
   }
 
-  private frost(x: number, y: number): void {
+  // ---------------------------------------------------------------- Blade
+
+  /**
+   * Coup d'épée d'un perso sur un mob (auto-attaque du Blade) : une main puis l'autre ; l'arc de la lame et les
+   * étincelles partent au moment de la frappe. `local` : son propre coup (dégâts).
+   */
+  private bladeSlash(pl: Player, mob: Mob, local: boolean): void {
+    pl.faceToward(mob.x, mob.y);
+    const side = pl.slash();
+    const dmg = local ? this.spellDamage(SPELLS.slash.dmgMul) : 0;
+    this.later(SWING_HIT, () => {
+      if (!mob.alive && !local) return;
+      const yaw = pl.facingAngle;
+      const y = Math.max(18, mob.bodyY);
+      // arc en diagonale, du haut du côté qui frappe vers le bas de l'autre côté
+      this.fx.slash(pl.x + Math.sin(yaw) * 10, y + pl.z * 0.6, pl.y + Math.cos(yaw) * 10, yaw, side ? 0.6 : -0.6, 58, 0xd060ff, 220, 2.6, side ? -1.2 : 1.2);
+      this.fx.burst(mob.x, mob.bodyY, mob.y, 0xffffff, 8, 150, 260, 0.6);
+      this.fx.burst(mob.x, mob.bodyY, mob.y, 0x9fdcff, 6, 110, 300, 0.7);
+      if (local && mob.alive) this.damageMob(mob, dmg);
+    });
+  }
+
+  /** Lance `fn` dans `s` secondes de jeu (suit la simulation, même sans rendu). */
+  private later(s: number, fn: () => void): void {
+    this.fx.animate(s, () => {}, fn);
+  }
+
+  /**
+   * Pas de l'ombre : son perso file dans le dos de la cible (de l'autre côté par rapport à lui ; si c'est dans un
+   * mur, un peu plus sur le côté) et la frappe des deux épées.
+   */
+  private dash(pl: Player, target: Mob): void {
+    const behind = target.def.radius * target.def.scale + PLAYER.radius + DASH.behind;
+    const base = Math.atan2(target.y - pl.y, target.x - pl.x);
+    let dest: { x: number; y: number } | null = null;
+    for (const off of [0, 0.5, -0.5, 1, -1, 1.6, -1.6, Math.PI]) {
+      const x = target.x + Math.cos(base + off) * behind;
+      const y = target.y + Math.sin(base + off) * behind;
+      if (!this.world.blockedAt(x, y, PLAYER.radius, pl.z)) {
+        dest = { x, y };
+        break;
+      }
+    }
+    dest ??= this.world.move(target.x, target.y, PLAYER.radius, pl.z);
+    const from = { x: pl.x, y: pl.y };
+    this.net.broadcast({ t: 'c', s: 'dash', fx: Math.round(from.x), fy: Math.round(from.y), x: Math.round(dest.x), y: Math.round(dest.y), m: target.id });
+    this.moveTarget = null;
+    this.pendingCast = null;
+    this.attacking = true;
+    this.dashFx(pl, from, dest, target, this.spellDamage(SPELLS.dash.dmgMul));
+    this.stage.followMul = BLINK_CAMERA.follow;
+    this.cameraT = 0.6;
+  }
+
+  /**
+   * Ruée d'un perso (le sien ou celui d'un autre joueur) : la position change tout de suite, le modèle file
+   * (Player.startDash) en laissant des silhouettes ; à l'arrivée, double coup croisé. `damage` > 0 : le sien.
+   */
+  private dashFx(pl: Player, from: { x: number; y: number }, dest: { x: number; y: number }, target: Mob | undefined, damage: number): void {
+    pl.model.root.updateMatrixWorld(true);
+    pl.x = pl.netX = dest.x;
+    pl.y = pl.netY = dest.y;
+    pl.startDash(from.x, from.y);
+    if (target) pl.faceToward(target.x, target.y);
+    // silhouettes violettes le long du trajet, traînée de particules
+    for (let i = 0; i < 3; i++) {
+      const u = (i + 0.5) / 3;
+      const { root, mat } = pl.afterimage(from.x + (dest.x - from.x) * u, from.y + (dest.y - from.y) * u, 0x8a7cff);
+      root.rotation.y = Math.atan2(dest.x - from.x, dest.y - from.y);
+      root.visible = false;
+      this.stage.scene.add(root);
+      const delay = DASH.time * u;
+      this.fx.animate(
+        delay + 0.3,
+        (k) => {
+          const t = k * (delay + 0.3);
+          root.visible = t >= delay;
+          mat.opacity = 0.5 * (1 - Math.max(0, t - delay) / 0.3);
+        },
+        () => {
+          root.removeFromParent();
+          mat.dispose();
+        },
+      );
+    }
+    for (let i = 0; i < 24; i++) {
+      const u = Math.random();
+      this.fx.glow.emit({ x: from.x + (dest.x - from.x) * u + rand(-6, 6), y: rand(10, 50) + pl.z, z: from.y + (dest.y - from.y) * u + rand(-6, 6), color: i % 3 ? 0x8a7cff : 0xffffff, size: rand(8, 14), life: rand(0.25, 0.45), drag: 3 });
+    }
+    this.later(DASH.time, () => {
+      if (!target) return;
+      pl.faceToward(target.x, target.y);
+      const yaw = Math.atan2(target.x - pl.x, target.y - pl.y);
+      const side = pl.slash();
+      this.later(0.09, () => pl.slash());
+      const y = Math.max(18, target.bodyY);
+      for (const roll of [0.8, -0.8]) this.fx.slash(target.x, y, target.y, yaw, roll, 56, side ? 0xff5ad8 : 0xb060ff, 300, 2.8, roll > 0 ? 1 : -1);
+      this.fx.burst(target.x, target.bodyY, target.y, 0xffffff, 14, 200, 320, 0.8);
+      this.fx.burst(target.x, target.bodyY, target.y, 0xb48cff, 12, 160, 380, 0.9);
+      if (damage > 0) {
+        this.stage.shake(110, 0.004);
+        if (target.alive) this.damageMob(target, damage);
+      }
+    });
+  }
+
+  /** Tornade d'un perso : il tourne `duration` s ; `local` : la sienne (coups à intervalles, voir step). */
+  private whirl(pl: Player, local: boolean): void {
+    pl.startSpin(SPELLS.whirl.duration);
+    this.fx.ring(pl.x, pl.y, SPELLS.whirl.radius, 0x9ff0dc, 350, 6);
+    if (!local) return;
+    this.whirlTick = 0;
+    this.net.broadcast({ t: 'c', s: 'whirl' });
+  }
+
+  /** Effets des tornades en cours (tous les persos) et coups de la sienne. */
+  private updateWhirls(dt: number): void {
+    const r = SPELLS.whirl.radius;
+    for (const p of this.players) {
+      if (!p.spinning) continue;
+      // vent qui tourne autour du perso, arcs de lame réguliers
+      for (let i = 0; i < 3; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const d = rand(0.4, 1) * r;
+        this.fx.glow.emit({ x: p.x + Math.cos(a) * d, y: rand(8, 46) + p.z, z: p.y + Math.sin(a) * d, vx: -Math.sin(a) * 260, vz: Math.cos(a) * 260, vy: rand(10, 40), color: i ? 0xbff8ec : 0xffffff, size: rand(7, 12), life: 0.3, drag: 2 });
+      }
+      if (Math.random() < dt * 9) this.fx.slash(p.x, 26 + p.z, p.y, Math.random() * Math.PI * 2, rand(-0.15, 0.15), r * 0.8, Math.random() < 0.5 ? 0xd060ff : 0xff70e0, 240, 3, 1.6);
+    }
+    const pl = this.player;
+    if (!pl.spinning) return;
+    this.whirlTick -= dt;
+    if (this.whirlTick > 0) return;
+    this.whirlTick = WHIRL.tick;
+    for (const m of this.mobsInRadius(pl.x, pl.y, r)) {
+      this.damageMob(m, this.spellDamage(SPELLS.whirl.dmgMul), 0, false);
+      this.fx.burst(m.x, m.bodyY, m.y, 0xffffff, 5, 130, 240, 0.5);
+    }
+  }
+
+  /** Nova autour d'un perso ; `local` : son propre perso (secousse, dégâts). */
+  private nova(pl: Player, local: boolean): void {
+    const spell = SPELLS.nova;
+    // préparation : le perso lève son bâton, l'énergie converge ; l'explosion (et les dégâts) part au coup au sol
+    pl.novaPose();
+    this.fx.novaCharge(pl.x, pl.y, spell.radius, NOVA_CAST.windup, () => pl.staffTip());
+    if (local) this.net.broadcast({ t: 'c', s: 'nova' });
+    this.later(NOVA_CAST.windup, () => {
+      if (pl.dead) return;
+      this.fx.nova(pl.x, pl.y, spell.radius);
+      if (!local) return;
+      this.stage.shake(140, 0.005);
+      for (const m of this.mobsInRadius(pl.x, pl.y, spell.radius)) {
+        this.damageMob(m, this.spellDamage(spell.dmgMul), Math.random() < spell.stunChance ? spell.stunTime : 0, false);
+      }
+    });
+  }
+
+  /**
+   * Vortex arcanique (sort `frost`) : zone de magie violette qui tourne au sol, ralentit les mobs et les blesse un peu.
+   * Fond sombre, trois disques à spirale qui tournent à des vitesses différentes, lueur au centre, particules aspirées.
+   */
+  private frost(x: number, y: number, owner: boolean): void {
     const spell = SPELLS.frost;
-    const disc = this.fx.flat('disc', 0x9fdcff, 0.25, false, 0.7);
-    const edge = this.fx.flat('ring', 0xe6f7ff, 0.7, false, 0.75);
-    edge.geometry = new RingGeometry(0.96, 1, 72);
-    for (const m of [disc, edge]) {
+    const disc = this.fx.flat('disc', VORTEX.base, 0.3, false, 0.7);
+    const edge = this.fx.flat('ring', VORTEX.edge, 0.8, true, 0.75);
+    edge.geometry = new RingGeometry(0.955, 1, 72);
+    const swirls = VORTEX.layers.map((l, i) => this.fx.swirl(l.color, 0, 0.85 + i * 0.12));
+    swirls.forEach((m, i) => (m.rotation.z = i * 1.3));
+    for (const m of [disc, edge, ...swirls]) {
       m.position.x = x;
       m.position.z = y;
-      m.scale.set(spell.radius, spell.radius, 1);
     }
-    this.zones.push({ x, y, r: spell.radius, left: spell.duration, tick: 0, damage: this.player.atk * spell.dmgMul, disc, edge });
-    this.fx.ring(x, y, spell.radius, 0x9fdcff, 300, 8);
+    const core = this.fx.glowSprite(VORTEX.core, spell.radius * 0.9, 0);
+    core.position.set(x, 14, y);
+    this.zones.push({ x, y, r: spell.radius, left: spell.duration, tick: 0, damage: this.player.atk * spell.dmgMul, owner, disc, edge, swirls, core, spin: 0 });
+    if (owner) this.net.broadcast({ t: 'c', s: 'frost', x: Math.round(x), y: Math.round(y) });
+    // ouverture : anneau violet et gerbe qui jaillit du centre
+    this.fx.ring(x, y, spell.radius, VORTEX.edge, 350, 10);
+    this.fx.burst(x, 18, y, 0xd9a8ff, 30, 260, 550, 1.1);
+    this.fx.burst(x, 18, y, 0xffffff, 10, 160, 400, 0.7);
   }
 
   /** Assaut mental : instantané, sans projectile ; une onde psychique violette frappe autour de la cible. */
-  private mindBlast(target: Mob): void {
+  /**
+   * Rémanence du mage en (x, y) : apparaît après `delay` s (fondu d'entrée), reste `life` s en enflant un peu,
+   * puis éclate en particules bleues sur toute sa hauteur.
+   */
+  private afterimage(pl: Player, x: number, y: number, delay: number, life: number): void {
+    const { root, mat } = pl.afterimage(x, y);
+    root.visible = false;
+    this.stage.scene.add(root);
+    const fadeIn = delay > 0 ? 0.08 : 0;
+    this.fx.animate(
+      delay + life,
+      (k) => {
+        const t = k * (delay + life);
+        if (t < delay) return;
+        root.visible = true;
+        const u = (t - delay) / life;
+        mat.opacity = 0.55 * Math.min(1, fadeIn ? (t - delay) / fadeIn : 1) * (1 - u * 0.6);
+        const s = 1 + u * 0.12;
+        root.scale.set(s, s, s);
+      },
+      () => {
+        root.removeFromParent();
+        mat.dispose();
+        for (const h of [8, 22, 38, 54]) this.fx.burst(x, h, y, h > 40 ? 0xbfe8ff : 0x5fb8ff, 14, 150, 520, 0.85);
+        this.fx.ring(x, y, 30, 0x6ec8ff, 280, 3);
+      },
+    );
+  }
+
+  /** Assaut mental d'un perso sur une cible ; `local` : son propre perso (secousse, dégâts). */
+  /**
+   * Entrave : la cible ne peut plus se déplacer pendant `SPELLS.root.duration` s. L'entrave est posée par celui qui
+   * fait vivre les mobs (le chef la pose quand il reçoit le sort d'un autre joueur) ; l'effet se joue chez tous.
+   */
+  private bind(pl: Player, target: Mob, local: boolean): void {
+    const spell = SPELLS.root;
+    if (this.net.isLeader) target.root(spell.duration);
+    // lien vivant : ses bouts suivent le bâton du lanceur et le corps de la cible
+    this.fx.psyTether(() => pl.staffTip(), () => target.bodyPos(), 0.9, () => target.alive && !pl.dead);
+    // nuage d'orage qui martèle la cible pendant toute l'entrave (chez tous les joueurs)
+    const prev = this.bindClouds.get(target);
+    if (prev) prev.until = this.now + spell.duration;
+    else this.bindClouds.set(target, { cloud: this.fx.stormCloud(), next: 0, born: this.now, until: this.now + spell.duration });
+    this.fx.burst(target.x, target.bodyY, target.y, 0xd9a8ff, 14, 160, 380, 0.8);
+    target.psyHit();
+    if (!local) return;
+    this.net.broadcast({ t: 'c', s: 'root', m: target.id });
+    this.damageMob(target, this.spellDamage(spell.dmgMul), 0, false);
+  }
+
+  private mindBlast(pl: Player, target: Mob, local: boolean): void {
     const spell = SPELLS.mind;
     const { x, y } = target;
-    this.fx.psyLink(this.player.staffTip(), target.bodyPos());
+    const from = pl.staffTip();
+    this.fx.psyLink(from, target.bodyPos());
+    this.psyVolley(from, x, y, target.bodyY, spell.radius);
     this.fx.psyBlast(x, y, target.bodyY, spell.radius);
-    this.stage.shake(90, 0.003);
+    if (local) {
+      this.net.broadcast({ t: 'c', s: 'mind', m: target.id });
+      this.stage.shake(90, 0.003);
+    }
     // les mobs touchés passent en poursuite (Mob.hurt) : c'est le sort d'aggro
     for (const m of this.mobsInRadius(x, y, spell.radius)) {
       m.psyHit();
       this.fx.burst(m.x, m.bodyY, m.y, 0xb46cff, 8, 120, 380, 0.7);
-      this.damageMob(m, this.spellDamage(spell.dmgMul));
+      if (local) this.damageMob(m, this.spellDamage(spell.dmgMul), 0, false);
+    }
+  }
+
+  /**
+   * Gerbe de l'Assaut mental : `MIND_VOLLEY.count` petits projectiles violets partent du bâton à côté du lien,
+   * en arcs décalés et échelonnés, et éclatent dans la zone de l'onde (visuel seul : les dégâts sont instantanés).
+   */
+  private psyVolley(from: Vector3, x: number, z: number, bodyY: number, radius: number): void {
+    const dx = x - from.x;
+    const dz = z - from.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const side = new Vector3(-dz / len, 0, dx / len);
+    for (let i = 0; i < MIND_VOLLEY.count; i++) {
+      const delay = Math.random() * MIND_VOLLEY.spread;
+      const fly = MIND_VOLLEY.fly * rand(0.8, 1.2);
+      const a = Math.random() * Math.PI * 2;
+      const rr = Math.sqrt(Math.random()) * radius * 0.85;
+      const end = new Vector3(x + Math.cos(a) * rr, rand(4, bodyY + 10), z + Math.sin(a) * rr);
+      const bend = rand(-1, 1) * MIND_VOLLEY.bend;
+      const lift = rand(10, 40);
+      const core = this.fx.glowSprite(0xd9a6ff, 7);
+      const halo = this.fx.glowSprite(0x8a2cff, 30, 1);
+      core.visible = halo.visible = false;
+      const p = new Vector3();
+      this.fx.animate(
+        delay + fly,
+        (k) => {
+          const t = k * (delay + fly);
+          if (t < delay) return;
+          const u = (t - delay) / fly;
+          p.lerpVectors(from, end, u);
+          const arc = Math.sin(u * Math.PI);
+          p.addScaledVector(side, bend * arc).y += lift * arc;
+          core.position.copy(p);
+          halo.position.copy(p);
+          core.visible = halo.visible = true;
+          if (Math.random() < 0.6) this.fx.glow.emit({ x: p.x, y: p.y, z: p.z, color: 0xb46cff, size: 10, sizeEnd: 0, life: 0.22, alpha: 0.8 });
+        },
+        () => {
+          this.fx.dispose(core);
+          this.fx.dispose(halo);
+          this.fx.burst(end.x, end.y, end.z, 0xc58aff, 6, 110, 300, 0.6);
+        },
+      );
     }
   }
 
@@ -402,39 +952,64 @@ export class Game implements MobHost {
 
   // ---------------------------------------------------------------- dégâts
 
-  private damageMob(mob: Mob, base: number): void {
-    const crit = Math.random() < PLAYER.critChance;
+  /**
+   * Dégâts de son propre perso sur un mob (`stun` : étourdissement en s, 0 = aucun ; `canCrit` : critique possible). Le chef du groupe (ou le solo)
+   * les applique ; sinon ils partent au chef, le chiffre et le flash s'affichent tout de suite.
+   */
+  private damageMob(mob: Mob, base: number, stun = 0, canCrit = true): void {
+    // les sorts de zone (nova, vortex, assaut mental, tornade) ne font jamais de critique : seuls les coups sur une cible
+    const crit = canCrit && Math.random() < PLAYER.critChance;
     const dmg = Math.max(1, Math.round(base * (crit ? PLAYER.critMul : 1)));
     this.player.lastCombat = this.now;
     this.hud.number(mob.headPos(), String(dmg), crit ? 'crit' : 'mob');
-    if (mob.hurt(dmg)) this.onKill(mob);
+    if (this.net.isLeader) this.applyDamage(mob, dmg, stun, this.player);
+    else {
+      mob.flash();
+      const leader = this.net.leaderId;
+      if (leader) this.net.send(leader, { t: 'd', m: mob.id, d: dmg, ...(stun ? { st: stun } : {}) });
+    }
   }
 
+  /** Chef du groupe (ou solo) : applique des dégâts au mob, de la part d'un perso. */
+  private applyDamage(mob: Mob, dmg: number, stun: number, by: Player): void {
+    if (!mob.alive) return;
+    if (mob.hurt(dmg, by)) {
+      this.net.broadcast({ t: 'k', m: mob.id });
+      this.onKill(mob);
+    } else if (stun > 0) mob.stun(stun);
+  }
+
+  /** Mob tué (chez le chef, ou annoncé par lui) : effet, XP si son perso est assez près (toute l'XP, pour chaque joueur proche). */
   private onKill(mob: Mob): void {
     const pl = this.player;
+    mob.die();
     this.fx.burst(mob.x, mob.bodyY, mob.y, 0xc9a7ff, 22, 160, 550, 1);
+    if (this.target === mob) this.selectTarget(null);
+    if (pl.dead || (this.net.online && Math.hypot(mob.x - pl.x, mob.y - pl.y) > PARTY_XP_RANGE)) return;
     const xp = xpForKill(mob.xp, mob.level, pl.level);
     this.hud.number(mob.headPos(24), `+${xp} XP`, 'xp');
     const ups = pl.gainXp(xp);
     if (ups > 0) {
-      this.fx.ring(pl.x, pl.y, 120, 0xffd34f, 600, 10);
-      for (let i = 0; i < 50; i++) {
-        const a = Math.random() * Math.PI * 2;
-        const d = rand(5, 40);
-        this.fx.glow.emit({ x: pl.x + Math.cos(a) * d, y: rand(0, 20), z: pl.y + Math.sin(a) * d, vy: rand(80, 200), color: i % 2 ? 0xffd34f : 0xffffff, size: 18, life: rand(0.7, 1.1), drag: 1 });
-      }
-      this.hud.big(`NIVEAU ${pl.level} !`, '#ffd34f');
+      // colonne de lumière dorée qui s'abat sur le perso (elle le suit) et LEVEL UP! au-dessus de sa tête
+      this.fx.levelUpBeam(() => pl.model.root.position.clone().setY(pl.z));
+      this.hud.levelUp();
     }
-    if (this.target === mob) this.selectTarget(null);
   }
 
-  hitPlayer(mob: Mob, damage: number): void {
+  /** Coup d'un mob (chez le chef) : sur son propre perso, appliqué ici ; sur un autre joueur, envoyé à ce joueur. */
+  hitPlayer(mob: Mob, player: Player, damage: number): void {
+    if (player !== this.player) this.net.send(player.id, { t: 'h', m: mob.id, d: damage });
+    else this.takeHit(mob, damage);
+  }
+
+  /** Son propre perso est touché (les PV de chaque perso sont gérés par son joueur). */
+  private takeHit(mob: Mob, damage: number): void {
     const pl = this.player;
     if (pl.dead) return;
     const dmg = Math.max(1, Math.round(damage * rand(0.85, 1.15)));
     if (!CHEATS.infiniteHp) pl.hp -= dmg;
     pl.lastCombat = this.now;
-    this.hud.number(new Vector3(pl.x, 90, pl.y), `-${dmg}`, 'player');
+    this.hud.number(new Vector3(pl.x, 90 + pl.z, pl.y), `-${dmg}`, 'player');
     // riposte automatique si on n'a rien ciblé (confort de farm)
     if (!this.target) this.selectTarget(mob);
     if (pl.hp <= 0) this.killPlayer();
@@ -449,7 +1024,7 @@ export class Game implements MobHost {
     this.selectTarget(null);
     this.aiming = null;
     this.stage.shake(250, 0.008);
-    this.hud.big('Vous êtes mort…\nRetour au camp', '#ff8080', 2600);
+    this.hud.big('You died…\nBack to camp', '#ff8080', 2600);
   }
 
   private respawnPlayer(): void {
@@ -459,6 +1034,7 @@ export class Game implements MobHost {
     pl.y = CAMP.y;
     pl.hp = pl.maxHp;
     pl.mp = pl.maxMp;
+    pl.resetHeight();
     this.stage.update(0, pl.x, pl.y, true);
     this.hud.fadeIn();
     this.fx.ring(pl.x, pl.y, 60, 0xffffff, 400);
@@ -466,7 +1042,8 @@ export class Game implements MobHost {
 
   // ---------------------------------------------------------------- boucle
 
-  step(dt: number): void {
+  /** Une image ; `render` faux : simulation seule (onglet caché). */
+  step(dt: number, render = true): void {
     this.now += dt;
     const pl = this.player;
 
@@ -505,8 +1082,8 @@ export class Game implements MobHost {
     } else if (this.moveTarget) {
       toward(this.moveTarget.x, this.moveTarget.y, 4);
       if (mx === 0 && my === 0) this.moveTarget = null;
-    } else if (t && this.pendingCast) toward(t.x, t.y, SPELLS[this.pendingCast].range - 15);
-    else if (t && this.attacking) toward(t.x, t.y, PLAYER.attackRange - 20);
+    } else if (t && this.pendingCast) toward(t.x, t.y, this.reach(SPELLS[this.pendingCast], t) - 15);
+    else if (t && this.attacking) toward(t.x, t.y, this.reach(this.attackSpell, t) - Math.min(20, this.attackSpell.range * 0.3));
 
     // pause de lancement de sort : le perso reste sur place (ses ordres de déplacement restent en mémoire)
     if (this.castLockT > 0) {
@@ -516,8 +1093,8 @@ export class Game implements MobHost {
     }
     pl.moving = mx !== 0 || my !== 0;
     if (pl.moving) {
-      const want = PLAYER.speed * dt;
-      const p = this.world.resolve(pl.x + mx * want, pl.y + my * want, PLAYER.radius);
+      const want = PLAYER.speed * dt * (pl.spinning ? WHIRL.speedMul : 1) * (pl.hasteT > 0 ? BLINK_HASTE.speedMul : 1);
+      const p = this.world.move(pl.x + mx * want, pl.y + my * want, PLAYER.radius, pl.z);
       // bloqué contre un arbre en allant vers un clic : on abandonne au bout de 0,4 s
       const moved = Math.hypot(p.x - pl.x, p.y - pl.y);
       this.stuckT = moved < want * 0.2 ? this.stuckT + dt : 0;
@@ -527,23 +1104,42 @@ export class Game implements MobHost {
     }
 
     // sort en attente : lancé dès que la cible est à portée
-    if (t && this.pendingCast && Math.hypot(t.x - pl.x, t.y - pl.y) <= SPELLS[this.pendingCast].range) this.castSpell(this.pendingCast);
+    if (t && this.pendingCast && Math.hypot(t.x - pl.x, t.y - pl.y) <= this.reach(SPELLS[this.pendingCast], t)) this.castSpell(this.pendingCast);
 
-    // auto-attaque : un trait magique part du cristal du bâton
-    if (t && this.attacking && !pl.dead && pl.attackCd <= 0 && Math.hypot(t.x - pl.x, t.y - pl.y) <= PLAYER.attackRange) {
-      pl.attackCd = PLAYER.attackCooldown;
-      pl.faceToward(t.x, t.y);
-      const core = this.fx.glowSprite(0xffffff, 14);
-      const halo = this.fx.glowSprite(0x3fd0ff, 40, 0.9);
-      this.bolts.push({ core, halo, pos: pl.staffTip(), target: t, damage: this.spellDamage(1) });
+    // auto-attaque : trait magique du bâton (mage), coups d'épée alternés (Blade) ; rien pendant la tornade
+    const atk = this.attackSpell;
+    if (t && this.attacking && !pl.dead && !pl.spinning && pl.attackCd <= 0 && Math.hypot(t.x - pl.x, t.y - pl.y) <= this.reach(atk, t)) {
+      pl.attackCd = CLASSES[pl.cls].attackCooldown;
+      if (atk.id === 'slash') this.bladeSlash(pl, t, true);
+      else this.shootBolt(pl, t, this.spellDamage(atk.dmgMul));
+      this.net.broadcast({ t: 'c', s: atk.id, m: t.id });
     }
 
+    // étincelles bleues qui montent de la flamme du bâton (mage)
+    if (!pl.dead && pl.cls === 'mage') {
+      this.flameAcc += dt * 45;
+      if (this.flameAcc >= 1) {
+        const tip = pl.staffTip();
+        for (; this.flameAcc >= 1; this.flameAcc--) {
+          this.fx.glow.emit({ x: tip.x + rand(-2.5, 2.5), y: tip.y + rand(3, 7), z: tip.z + rand(-2.5, 2.5), vx: rand(-8, 8), vy: rand(30, 60), vz: rand(-8, 8), color: Math.random() < 0.3 ? 0xd8f0ff : 0x3f9cff, size: rand(5, 9), sizeEnd: 0, life: rand(0.35, 0.6), drag: 1.5 });
+        }
+      }
+    }
+    this.land(pl, dt);
     pl.regen(dt, this.now);
     pl.updateView(dt, mx, my);
+    this.updateRemotes(dt);
+    this.updateWhirls(dt);
+    this.updateHaste(dt);
 
     this.updateZones(dt);
-    for (const m of this.mobs) m.update(dt, this);
-    this.separateMobs();
+    this.updateBarriers(dt);
+    this.updateStunFx(dt);
+    this.updateBindClouds(dt);
+    const authority = this.net.isLeader;
+    for (const m of this.mobs) m.update(dt, this, authority);
+    if (authority) this.separateMobs();
+    this.sendState(dt, authority);
     this.updateBolts(dt);
     this.fx.update(dt);
 
@@ -557,9 +1153,187 @@ export class Game implements MobHost {
       this.hud.zone(ZONE_NAMES[zone]);
     }
 
-    this.stage.update(dt, pl.x, pl.y);
+    if (!render) return;
+    this.stage.update(dt, pl.x, pl.y, false, pl.z);
     this.stage.render();
     this.hud.update(dt);
+  }
+
+  /** Barrière psychique : dôme violet à la position du lanceur, pendant `SPELLS.barrier.duration` s. */
+  private barrier(x: number, y: number, owner: boolean): void {
+    const spell = SPELLS.barrier;
+    const dome = this.fx.dome(0xffffff, 0.74);
+    dome.position.set(x, 0.5, y);
+    const edge = this.fx.flat('ring', 0xd9a8ff, 0.9, true, 0.9);
+    edge.geometry = new RingGeometry(0.94, 1, 72);
+    edge.position.x = x;
+    edge.position.z = y;
+    const shell = this.fx.domeGlow(0xa24dff, 0.4);
+    shell.position.set(x, 0.5, y);
+    const halo = this.fx.glowSprite(0xb46cff, spell.radius * 3, 0.5);
+    halo.position.set(x, spell.radius * 0.7, y);
+    this.barriers.push({ x, y, r: spell.radius, left: spell.duration, owner, dome, edge, shell, halo, hit: new Map(), flash: 1, age: 0 });
+    if (owner) this.net.broadcast({ t: 'c', s: 'barrier', x: Math.round(x), y: Math.round(y) });
+    this.fx.ring(x, y, spell.radius, 0xc77dff, 320, 8);
+    this.fx.burst(x, 20, y, 0xd9a8ff, 22, 200, 450, 0.9);
+  }
+
+  /**
+   * Mob étourdi, pendant tout l'étourdissement : anneau violet foncé hexagonal au sol, disque, halo, couronne qui tourne
+   * au-dessus de la tête et volutes violettes qui montent en spirale (en plus des étoiles et de la teinte de `Mob`).
+   */
+  private updateStunFx(dt: number): void {
+    for (const m of this.mobs) {
+      const stunned = m.alive && m.stunT > 0;
+      let fx = this.stunRings.get(m);
+      if (!stunned) {
+        if (fx) {
+          for (const mesh of [fx.ring, fx.disc, fx.crown]) {
+            mesh.geometry.dispose();
+            this.fx.dispose(mesh);
+          }
+          this.fx.dispose(fx.halo);
+          this.stunRings.delete(m);
+        }
+        continue;
+      }
+      const r = m.def.radius * m.def.scale;
+      if (!fx) {
+        const ring = this.fx.flat('ring', 0x6a1fd0, 0.95, false, 1.2);
+        ring.geometry = new RingGeometry(0.66, 1, 6, 1);
+        const disc = this.fx.flat('disc', 0x3a0a8a, 0.45, false, 1.1);
+        const halo = this.fx.glowSprite(0x7a2ce0, r * 7, 0.55);
+        const crown = this.fx.flat('ring', 0x8a3dff, 0.95, false, 0);
+        crown.geometry = new RingGeometry(0.78, 1, 40, 1);
+        fx = { ring, disc, halo, crown };
+        this.stunRings.set(m, fx);
+        this.fx.burst(m.x, m.bodyY, m.y, 0x8a3dff, 26, 220, 480, 1.3);
+        this.fx.ring(m.x, m.y, r * 4.2, 0x7a2ce0, 380, 9);
+      }
+      const t = this.now;
+      const pulse = Math.sin(t * 8);
+      const rr = r * (2.7 + pulse * 0.15);
+      fx.ring.position.set(m.x, 1.2, m.y);
+      fx.ring.scale.set(rr, rr, 1);
+      fx.ring.rotation.z = t * 2.5;
+      (fx.ring.material as MeshBasicMaterial).opacity = 0.85 + 0.1 * pulse;
+      fx.disc.position.set(m.x, 1.1, m.y);
+      fx.disc.scale.setScalar(rr * 0.95);
+      (fx.disc.material as MeshBasicMaterial).opacity = 0.4 + 0.1 * pulse;
+      fx.halo.position.set(m.x, m.bodyY, m.y);
+      fx.halo.scale.setScalar(r * (7 + 0.8 * pulse));
+      fx.halo.material.opacity = 0.45 + 0.12 * pulse;
+      const cr = r * 1.9;
+      fx.crown.position.set(m.x, m.bodyY + r * 2.2, m.y);
+      fx.crown.scale.set(cr, cr, 1);
+      fx.crown.rotation.z = -t * 4;
+      for (let k = 55 * dt; k > 0; k--) {
+        if (k < 1 && Math.random() > k) break;
+        const a = rand(0, Math.PI * 2);
+        const d = r * rand(1, 1.8);
+        this.fx.glow.emit({
+          x: m.x + Math.cos(a) * d,
+          y: m.bodyY + rand(-0.8, 0.4) * r,
+          z: m.y + Math.sin(a) * d,
+          vx: -Math.sin(a) * 80,
+          vy: rand(35, 75),
+          vz: Math.cos(a) * 80,
+          color: Math.random() < 0.7 ? 0x6a1fd0 : 0x9a4dff,
+          size: rand(16, 30),
+          sizeEnd: 0,
+          life: rand(0.4, 0.7),
+          drag: 1.5,
+          alpha: 1.2,
+        });
+      }
+    }
+  }
+
+  /**
+   * Arcane Bind, pendant toute l'entrave : gros nuage d'orage violet qui « pop » à la verticale du mob et le martèle
+   * d'éclairs violets en continu ; il se dissout à la fin (ou à la mort du mob).
+   */
+  private updateBindClouds(dt: number): void {
+    for (const [m, fx] of this.bindClouds) {
+      if (!m.alive || this.now >= fx.until) {
+        const c = fx.cloud.position;
+        this.fx.burst(c.x, c.y, c.z, 0x6a3ab0, 10, 90, 300, 0.8);
+        this.fx.disposeCloud(fx.cloud);
+        this.bindClouds.delete(m);
+        continue;
+      }
+      const r = m.def.radius * m.def.scale;
+      const t = this.now - fx.born;
+      // le nuage « pop » à la verticale du mob (grossit avec rebond), puis flotte en se dandinant
+      const k = Math.min(1, t / 0.28);
+      const pop = k < 1 ? 1 + 2.7 * Math.pow(k - 1, 3) + 1.7 * Math.pow(k - 1, 2) : 1;
+      const size = Math.max(r * 2.6, 26) * pop * (1 + Math.sin(this.now * 6) * 0.04);
+      const top = m.bodyY + Math.max(r * 5, 62) + Math.sin(this.now * 3) * 2;
+      fx.cloud.position.set(m.x, top, m.y);
+      fx.cloud.scale.setScalar(Math.max(0.01, size));
+      fx.cloud.rotation.y = Math.sin(this.now * 1.5) * 0.3;
+      // éclairs violets qui martèlent le mob en continu : du dessous du nuage jusque sur son corps
+      fx.next -= dt;
+      if (fx.next <= 0 && t > 0.12) {
+        fx.next = rand(0.06, 0.13);
+        const from = new Vector3(m.x + rand(-0.5, 0.5) * size, top - size * 0.35, m.y + rand(-0.5, 0.5) * size);
+        const to = new Vector3(m.x + rand(-0.5, 0.5) * r, m.bodyY + rand(0, 0.7) * r, m.y + rand(-0.5, 0.5) * r);
+        this.fx.bolt(from, to, rand(100, 150), Math.random() < 0.5 ? 0xd2a8ff : 0xb57bff, Math.random() < 0.5 ? 0x7a2ce0 : 0x5a14c0, 10);
+      }
+    }
+  }
+
+  private updateBarriers(dt: number): void {
+    const spell = SPELLS.barrier;
+    this.barriers = this.barriers.filter((b) => {
+      b.left -= dt;
+      b.age += dt;
+      b.flash = Math.max(0, b.flash - dt * 3.5);
+      for (const [m, t] of b.hit) {
+        if (t - dt <= 0) b.hit.delete(m);
+        else b.hit.set(m, t - dt);
+      }
+      for (const m of this.mobs) {
+        if (!m.alive || b.hit.has(m)) continue;
+        const dx = m.x - b.x;
+        const dy = m.y - b.y;
+        const d = Math.hypot(dx, dy);
+        if (d - m.def.radius * m.def.scale > b.r) continue;
+        // choc : le mob est repoussé vers l'extérieur (droit devant le lanceur s'il est pile au centre)
+        const nx = d > 1 ? dx / d : Math.sin(this.player.facingAngle);
+        const ny = d > 1 ? dy / d : Math.cos(this.player.facingAngle);
+        b.hit.set(m, BARRIER.rehit);
+        b.flash = 1;
+        if (this.net.isLeader) m.knock(nx * BARRIER.knock, ny * BARRIER.knock);
+        this.fx.psyPop(b.x + nx * Math.min(d, b.r), m.bodyY, b.y + ny * Math.min(d, b.r));
+        m.psyHit();
+        if (b.owner) this.damageMob(m, this.spellDamage(spell.dmgMul), 0, false);
+      }
+      // dôme : apparaît en gonflant, respire, s'illumine à chaque choc, s'efface sur la dernière demi-seconde
+      const grow = Math.min(1, b.age / 0.2);
+      const fade = Math.min(1, b.left / 0.5);
+      const r = b.r * (0.4 + 0.6 * grow) * (1 + Math.sin(b.age * 5) * 0.015);
+      b.dome.scale.set(r, r * BARRIER.height, r);
+      b.shell.scale.set(r * 1.06, r * BARRIER.height * 1.05, r * 1.06);
+      (b.shell.material as MeshBasicMaterial).opacity = (0.38 + 0.1 * Math.sin(b.age * 6) + 0.5 * b.flash) * fade;
+      b.halo.scale.setScalar(b.r * (3 + 0.25 * Math.sin(b.age * 5) + b.flash));
+      b.halo.material.opacity = (0.45 + 0.4 * b.flash) * fade;
+      const dm = b.dome.material as MeshBasicMaterial;
+      dm.opacity = (0.72 + 0.04 * Math.sin(b.age * 4) + 0.2 * b.flash) * fade;
+      // le motif défile : il tourne autour du dôme et monte vers le sommet
+      dm.map?.offset.set(b.age * 0.35, -b.age * 0.5);
+      b.edge.scale.set(r, r, 1);
+      (b.edge.material as MeshBasicMaterial).opacity = (0.75 + 0.25 * b.flash) * fade;
+      b.edge.scale.set(r * 1.06, r * 1.06, 1);
+      if (b.left > 0) return true;
+      b.edge.geometry.dispose();
+      this.fx.disposeDome(b.dome);
+      b.shell.geometry.dispose();
+      this.fx.dispose(b.shell);
+      this.fx.dispose(b.halo);
+      this.fx.dispose(b.edge);
+      return false;
+    });
   }
 
   private updateZones(dt: number): void {
@@ -571,17 +1345,60 @@ export class Game implements MobHost {
       for (const m of inside) m.speedMul = Math.min(m.speedMul, 1 - SPELLS.frost.slow);
       if (z.tick <= 0) {
         z.tick = 0.5;
-        for (const m of inside) this.damageMob(m, z.damage * 0.5);
+        if (z.owner) for (const m of inside) this.damageMob(m, z.damage * 0.5, 0, false);
       }
+      const spell = SPELLS.frost;
+      // ouverture (le vortex grandit en 0,35 s) et fermeture (il s'efface en 0,6 s)
+      const open = Math.min(1, (spell.duration - z.left) / 0.35);
+      const grow = 1 - (1 - open) * (1 - open);
       const fade = Math.min(1, z.left / 0.6);
-      const pulse = 0.5 + Math.sin(this.now * 4) * 0.5;
-      (z.disc.material as MeshBasicMaterial).opacity = (0.22 + 0.08 * pulse) * fade;
-      (z.edge.material as MeshBasicMaterial).opacity = 0.75 * fade;
-      // flocons qui tombent dans la zone
-      for (let i = 0; i < 2; i++) {
+      const pulse = 0.5 + Math.sin(this.now * 5) * 0.5;
+      const r = z.r * (0.25 + 0.75 * grow);
+      z.spin += dt;
+      (z.disc.material as MeshBasicMaterial).opacity = (0.3 + 0.08 * pulse) * fade * grow;
+      (z.edge.material as MeshBasicMaterial).opacity = (0.55 + 0.3 * pulse) * fade;
+      z.disc.scale.set(r, r, 1);
+      z.edge.scale.set(r, r, 1);
+      z.swirls.forEach((m, i) => {
+        const l = VORTEX.layers[i];
+        m.rotation.z = i * 1.3 + z.spin * l.speed;
+        const s = r * l.size * (1 + 0.04 * Math.sin(this.now * 3 + i * 2));
+        m.scale.set(s, s, 1);
+        (m.material as MeshBasicMaterial).opacity = l.opacity * fade * grow;
+      });
+      const cs = z.r * (0.75 + 0.2 * pulse) * grow;
+      z.core.scale.set(cs, cs, 1);
+      z.core.material.opacity = 0.55 * fade * grow;
+      // particules : aspirées du bord vers le centre en tournant, et étincelles qui montent du cœur
+      const emit = (n: number): number => Math.floor(n * dt * fade) + (Math.random() < (n * dt * fade) % 1 ? 1 : 0);
+      for (let i = emit(VORTEX.swirlParticles); i > 0; i--) {
         const a = Math.random() * Math.PI * 2;
-        const d = Math.sqrt(Math.random()) * z.r;
-        this.fx.glow.emit({ x: z.x + Math.cos(a) * d, y: rand(50, 90), z: z.y + Math.sin(a) * d, vx: rand(-8, 8), vy: rand(-45, -25), color: 0xdff4ff, size: rand(6, 10), life: 1.4, alpha: 0.9 * fade });
+        const d = r * rand(0.55, 1);
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        // vitesse : surtout tangentielle (sens de rotation des spirales), un peu vers le centre
+        const vt = rand(110, 190);
+        const vr = -rand(50, 90);
+        const roll = Math.random();
+        this.fx.glow.emit({
+          x: z.x + cos * d,
+          y: rand(3, 16),
+          z: z.y + sin * d,
+          vx: -sin * vt + cos * vr,
+          vy: rand(8, 40),
+          vz: cos * vt + sin * vr,
+          color: roll < 0.5 ? 0xb060ff : roll < 0.85 ? 0xe59bff : 0xffffff,
+          size: rand(7, 15),
+          sizeEnd: 0,
+          life: rand(0.45, 0.8),
+          drag: 1.6,
+          alpha: 1.3,
+        });
+      }
+      for (let i = emit(VORTEX.riseParticles); i > 0; i--) {
+        const a = Math.random() * Math.PI * 2;
+        const d = Math.sqrt(Math.random()) * r * 0.45;
+        this.fx.glow.emit({ x: z.x + Math.cos(a) * d, y: rand(4, 12), z: z.y + Math.sin(a) * d, vx: rand(-10, 10), vy: rand(70, 150), vz: rand(-10, 10), color: Math.random() < 0.6 ? 0xd9a8ff : 0xffffff, size: rand(5, 10), sizeEnd: 0, life: rand(0.6, 1.1), drag: 0.8, alpha: 1.2 });
       }
     }
     this.zones = this.zones.filter((z) => {
@@ -589,6 +1406,8 @@ export class Game implements MobHost {
       z.edge.geometry.dispose();
       this.fx.dispose(z.disc);
       this.fx.dispose(z.edge);
+      for (const m of z.swirls) this.fx.dispose(m);
+      this.fx.dispose(z.core);
       return false;
     });
   }
@@ -609,11 +1428,15 @@ export class Game implements MobHost {
         this.fx.dispose(b.halo);
         return false;
       };
-      if (!b.target.alive) return end();
+      const way = d > 0.001 ? dir.clone().divideScalar(d) : new Vector3(0, 0, 1);
+      // cible morte en route : le trait s'éteint sur place en petit éclat
+      if (!b.target.alive) {
+        this.fx.boltPop(b.pos, way, 0.55);
+        return end();
+      }
       if (d <= step + 6) {
-        this.fx.burst(target.x, target.y, target.z, 0x9fefff, 12, 150, 300, 0.7);
-        this.fx.burst(target.x, target.y, target.z, 0xffffff, 6, 90, 220, 0.5);
-        this.damageMob(b.target, b.damage);
+        this.fx.boltPop(target, way);
+        if (b.local) this.damageMob(b.target, b.damage);
         return end();
       }
       b.pos.addScaledVector(dir, step / d);
@@ -655,6 +1478,279 @@ export class Game implements MobHost {
         m.position.z = a.y;
         m.scale.set(r, r, 1);
       }
+    }
+  }
+
+  /** Trait magique de l'auto-attaque, du cristal du bâton vers la cible (`damage` > 0 : son propre trait). */
+  private shootBolt(pl: Player, target: Mob, damage: number): void {
+    pl.faceToward(target.x, target.y);
+    pl.castPose();
+    const core = this.fx.glowSprite(0xffffff, 14);
+    const halo = this.fx.glowSprite(0x3fd0ff, 40, 0.9);
+    this.bolts.push({ core, halo, pos: pl.staffTip(), target, damage, local: pl === this.player });
+  }
+
+  /**
+   * Saut et chute de son perso sur le décor (`World.floorAt`) ; à l'atterrissage, petit nuage de poussière
+   * (et anneau quand c'est le sol).
+   */
+  private land(pl: Player, dt: number): void {
+    const floor = this.world.floorAt(pl.x, pl.y, pl.z, PLAYER.radius * 0.6);
+    const impact = pl.updateJump(dt, floor);
+    if (impact < 150) return;
+    this.fx.burst(pl.x, 4 + pl.z, pl.y, 0xe8d8b0, 12, 90, 350, 0.7);
+    if (pl.z === 0) this.fx.ring(pl.x, pl.y, 26, 0xffffff, 250, 3);
+  }
+
+  // ---------------------------------------------------------------- réseau
+
+  /** Change son nom (mémorisé, diffusé avec son état). */
+  setName(name: string): void {
+    const n = name.trim().slice(0, 16);
+    if (!n) return;
+    this.player.name = n;
+    try {
+      localStorage.setItem(NAME_KEY, n);
+    } catch {
+      // stockage indisponible
+    }
+  }
+
+  /** Crée un groupe ; renvoie son code (null : échec, message affiché). */
+  async hostParty(): Promise<string | null> {
+    try {
+      const code = await this.net.host();
+      this.setInviteUrl(code);
+      this.hud.message(`Party created: ${code}`);
+      return code;
+    } catch {
+      this.hud.message('Could not create a party');
+      return null;
+    }
+  }
+
+  async joinParty(code: string): Promise<boolean> {
+    const c = code.trim();
+    if (!c) return false;
+    try {
+      await this.net.join(c);
+      this.setInviteUrl(this.net.code ?? c);
+      this.hud.message(`Joined party ${this.net.code ?? c}`);
+      return true;
+    } catch {
+      this.hud.message('Party not found');
+      this.setInviteUrl(null);
+      return false;
+    }
+  }
+
+  async leaveParty(): Promise<void> {
+    await this.net.leave();
+    this.clearRemotes();
+    this.setInviteUrl(null);
+    this.hud.message('You left the party');
+  }
+
+  /** Lien d'invitation : la page avec `?party=CODE`. */
+  inviteLink(): string {
+    const url = new URL(window.location.href);
+    url.search = '';
+    if (this.net.code) url.searchParams.set('party', this.net.code);
+    return url.toString();
+  }
+
+  private setInviteUrl(code: string | null): void {
+    const url = new URL(window.location.href);
+    if (code) url.searchParams.set('party', code);
+    else url.searchParams.delete('party');
+    window.history.replaceState(null, '', url.toString());
+  }
+
+  private setupNet(): void {
+    const net = this.net;
+    net.onMessage = (peer, msg) => this.onNetMessage(peer, msg);
+    net.onPeerLeft = (peer) => this.removeRemote(peer);
+    net.onClosed = () => {
+      this.clearRemotes();
+      this.hud.message('Disconnected from the party');
+    };
+    net.onLeader = () => {
+      if (net.online && net.isLeader && this.remotes.size > 0) this.hud.message('You now lead the party');
+    };
+    // lien d'invitation : ?party=CODE rejoint le groupe au chargement
+    const code = new URLSearchParams(window.location.search).get('party');
+    if (code) void this.joinParty(code);
+  }
+
+  private onNetMessage(peer: string, msg: NetMsg): void {
+    switch (msg.t) {
+      case 'p':
+        return this.onPlayerState(peer, msg);
+      case 'm':
+        // état des mobs : seulement celui du chef actuel (un ancien chef peut encore en envoyer un)
+        if (!this.net.isLeader && peer === this.net.leaderId) for (const row of msg.m) this.mobById.get(row[0])?.applyRow(row as MobRow);
+        return;
+      case 'c': {
+        const r = this.remotes.get(peer);
+        if (r) this.onRemoteCast(r, msg);
+        return;
+      }
+      case 'j': {
+        const r = this.remotes.get(peer);
+        if (r) this.fx.burst(r.x, 4 + r.z, r.y, 0xe8d8b0, 8, 70, 300, 0.6);
+        return;
+      }
+      case 'd': {
+        const mob = this.mobById.get(msg.m);
+        const by = this.remotes.get(peer);
+        if (this.net.isLeader && mob && by) this.applyDamage(mob, msg.d, msg.st ?? 0, by);
+        return;
+      }
+      case 'h': {
+        const mob = this.mobById.get(msg.m);
+        if (mob) this.takeHit(mob, msg.d);
+        return;
+      }
+      case 'k': {
+        const mob = this.mobById.get(msg.m);
+        if (mob && !this.net.isLeader) this.onKill(mob);
+        return;
+      }
+    }
+  }
+
+  private onPlayerState(peer: string, s: PlayerState): void {
+    if (s.v !== PROTOCOL) {
+      if (!this.versionWarned) this.hud.message('A party member runs another game version: reload the page');
+      this.versionWarned = true;
+      return;
+    }
+    let r = this.remotes.get(peer);
+    if (!r) {
+      r = new Player(this.stage.scene, s.x, s.y, peer, s.name, true, s.cl);
+      this.remotes.set(peer, r);
+      this.hud.message(`${s.name} joined the party`);
+    }
+    // réapparition au camp ou grand écart : saute directement à la position reçue
+    if ((r.dead && !s.dead) || Math.hypot(s.x - r.x, s.y - r.y) > 400) {
+      r.x = s.x;
+      r.y = s.y;
+    }
+    if (s.cl !== r.cls && CLASS_IDS.includes(s.cl)) r.setClass(s.cl);
+    r.netX = s.x;
+    r.netY = s.y;
+    r.netZ = s.z;
+    r.netAir = s.air === 1;
+    r.name = s.name;
+    r.setFacing(s.f / 100);
+    r.moving = s.mv === 1;
+    r.dead = s.dead === 1;
+    r.hp = s.hp;
+    r.maxHp = s.mhp;
+    r.level = s.lv;
+    r.lastSeen = this.now;
+  }
+
+  /** Sort d'un autre joueur : son effet rejoué sur son perso (les dégâts viennent du chef). */
+  private onRemoteCast(r: Player, c: CastMsg): void {
+    const mob = c.m !== undefined ? this.mobById.get(c.m) : undefined;
+    if (c.s === 'attack') {
+      if (mob?.alive) this.shootBolt(r, mob, 0);
+      return;
+    }
+    if (c.s === 'slash') {
+      if (mob?.alive) this.bladeSlash(r, mob, false);
+      return;
+    }
+    if (c.s === 'whirl') return this.whirl(r, false);
+    if (c.s === 'dash' && c.x !== undefined && c.y !== undefined && c.fx !== undefined && c.fy !== undefined) {
+      this.dashFx(r, { x: c.fx, y: c.fy }, { x: c.x, y: c.y }, mob, 0);
+      return;
+    }
+    if (c.s === 'blink' && c.x !== undefined && c.y !== undefined && c.fx !== undefined && c.fy !== undefined) {
+      r.faceToward(c.x, c.y);
+      r.castPose();
+      this.blinkFx(r, { x: c.fx, y: c.fy }, { x: c.x, y: c.y });
+      return;
+    }
+    r.castPose();
+    if (c.s === 'nova') this.nova(r, false);
+    else if (c.s === 'frost' && c.x !== undefined && c.y !== undefined) {
+      r.faceToward(c.x, c.y);
+      this.frost(c.x, c.y, false);
+    } else if (c.s === 'barrier' && c.x !== undefined && c.y !== undefined) {
+      this.barrier(c.x, c.y, false);
+    } else if (c.s === 'root' && mob?.alive) {
+      r.faceToward(mob.x, mob.y);
+      this.bind(r, mob, false);
+    } else if (c.s === 'mind' && mob?.alive) {
+      r.faceToward(mob.x, mob.y);
+      this.mindBlast(r, mob, false);
+    }
+  }
+
+  /** Persos des autres joueurs : glissent vers la position reçue ; disparaissent sans nouvelles. */
+  private updateRemotes(dt: number): void {
+    const k = Math.min(1, dt * 12);
+    for (const r of [...this.remotes.values()]) {
+      if (this.now - r.lastSeen > REMOTE_TIMEOUT) {
+        this.removeRemote(r.id);
+        continue;
+      }
+      r.x += (r.netX - r.x) * k;
+      r.y += (r.netY - r.y) * k;
+      r.z += (r.netZ - r.z) * k;
+      r.updateView(dt, 0, 0);
+    }
+    this.players = [this.player, ...this.remotes.values()];
+  }
+
+  private removeRemote(peer: string): void {
+    const r = this.remotes.get(peer);
+    if (!r) return;
+    r.remove();
+    this.remotes.delete(peer);
+    this.hud.message(`${r.name} left the party`);
+  }
+
+  private clearRemotes(): void {
+    for (const r of this.remotes.values()) r.remove();
+    this.remotes.clear();
+    this.players = [this.player];
+  }
+
+  /** Diffuse son état (chacun) et celui des mobs (le chef), aux cadences de SEND_RATE. */
+  private sendState(dt: number, authority: boolean): void {
+    if (!this.net.online) return;
+    const pl = this.player;
+    this.sendT -= dt;
+    if (this.sendT <= 0) {
+      this.sendT = 1 / SEND_RATE.player;
+      this.net.broadcast(
+        {
+          t: 'p',
+          v: PROTOCOL,
+          name: pl.name,
+          cl: pl.cls,
+          x: Math.round(pl.x),
+          y: Math.round(pl.y),
+          z: Math.round(pl.z),
+          air: pl.airborne ? 1 : 0,
+          f: Math.round(pl.facingAngle * 100),
+          mv: pl.moving ? 1 : 0,
+          dead: pl.dead ? 1 : 0,
+          hp: Math.ceil(pl.hp),
+          mhp: pl.maxHp,
+          lv: pl.level,
+        },
+        false,
+      );
+    }
+    if (!authority) return;
+    this.mobSendT -= dt;
+    if (this.mobSendT <= 0) {
+      this.mobSendT = 1 / SEND_RATE.mobs;
+      this.net.broadcast({ t: 'm', m: this.mobs.map((m) => m.toRow()) }, false);
     }
   }
 }

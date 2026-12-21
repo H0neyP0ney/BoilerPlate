@@ -2,6 +2,7 @@ import { Group, Mesh, MeshBasicMaterial, OctahedronGeometry, type Scene, Vector3
 import { mobDamage, mobMaxHp, mobXp, type MobDef } from '../data/mobs';
 import type { SpawnGroup } from '../data/spawns';
 import { buildBat, type BatModel } from '../render/models';
+import type { MobRow } from '../net/protocol';
 import { angleDiff, rand, randInt } from '../util';
 import type { Player } from './Player';
 
@@ -9,10 +10,14 @@ export type MobState = 'idle' | 'chase' | 'return' | 'dead';
 
 /** Ce dont un mob a besoin du jeu. */
 export interface MobHost {
-  readonly player: Player;
+  /** Tous les persos (le sien et ceux du groupe). */
+  readonly players: readonly Player[];
   readonly now: number;
-  hitPlayer(mob: Mob, damage: number): void;
+  hitPlayer(mob: Mob, player: Player, damage: number): void;
 }
+
+const STATE_CODE: Record<MobState, number> = { idle: 0, chase: 1, return: 2, dead: 3 };
+const STATE_OF: MobState[] = ['idle', 'chase', 'return', 'dead'];
 
 /** Au-delà de cette distance de son point d'apparition, un mob abandonne et rentre. */
 const LEASH = 1950;
@@ -36,6 +41,10 @@ export class Mob {
   x: number;
   y: number;
   state: MobState = 'idle';
+  /** Perso poursuivi (le dernier qui l'a frappé, sinon le plus proche). */
+  aggro: Player | null = null;
+  /** Coups portés (compteur diffusé : l'élan se rejoue chez les autres joueurs). */
+  attacks = 0;
   /** Ralentissement en cours (multiplicateur de vitesse) ; remis à 1 à chaque image puis appliqué par les zones. */
   speedMul = 1;
   private homeX: number;
@@ -52,8 +61,17 @@ export class Mob {
   private lunge = 0;
   /** Étourdissement restant (s). */
   stunT = 0;
+  /** Entrave : temps restant pendant lequel le mob ne peut pas se déplacer (il peut encore frapper à portée). */
+  rootT = 0;
+  /** Recul en cours (unités/s), qui s'amortit : barrière psychique. */
+  private knockX = 0;
+  private knockY = 0;
   private hpShown = 1;
   private facing = Math.random() * Math.PI * 2;
+  /** Copie d'un mob du chef : position et regard visés (interpolés), regard reçu. */
+  private netX = 0;
+  private netY = 0;
+  private netFacing = 0;
   /** Animation de mort (0 → 1) ou d'apparition (1 → 0). */
   private vanish = 0;
   private readonly model: BatModel;
@@ -63,6 +81,8 @@ export class Mob {
     scene: Scene,
     def: MobDef,
     private readonly group: SpawnGroup,
+    /** Attaque de lui-même un joueur à portée (nom rouge) ; sinon seulement quand on le frappe (nom blanc). */
+    readonly aggressive = false,
   ) {
     this.def = def;
     const p = this.randomHomePoint();
@@ -75,6 +95,18 @@ export class Mob {
     this.model.root.add(this.stars);
     scene.add(this.model.root);
     this.roll();
+  }
+
+  /** Entrave le mob `seconds` s (une durée plus longue remplace la restante). Par celui qui fait vivre les mobs. */
+  root(seconds: number): void {
+    this.rootT = Math.max(this.rootT, seconds);
+  }
+
+  /** Repousse le mob : impulsion (unités/s) qui s'amortit en ~0,4 s. Appliquée par celui qui fait vivre les mobs. */
+  knock(vx: number, vy: number): void {
+    this.knockX = vx;
+    this.knockY = vy;
+    this.lunge = 0;
   }
 
   /** Étourdit le mob (une durée plus longue remplace la restante, jamais cumulée). */
@@ -132,19 +164,35 @@ export class Mob {
     this.hpShown = 1;
   }
 
-  /** Inflige des dégâts ; renvoie true si le mob meurt. */
-  hurt(amount: number): boolean {
+  /** Flash rouge du coup reçu (aussi joué tout de suite chez un joueur qui frappe une copie). */
+  flash(): void {
+    this.flashT = 0.12;
+  }
+
+  /** Inflige des dégâts ; renvoie true si le mob meurt. `by` : le perso qui frappe (il prend l'aggro). */
+  hurt(amount: number, by?: Player): boolean {
     if (!this.alive) return false;
     this.hp = Math.max(0, this.hp - amount);
     this.flashT = 0.12;
+    if (by && !by.dead && (this.state === 'idle' || !this.aggro || this.aggro.dead)) this.aggro = by;
     if (this.state === 'idle') this.state = 'chase';
     if (this.hp <= 0) {
-      this.state = 'dead';
-      this.stunT = 0;
-      this.respawnT = this.def.respawn;
+      this.die();
       return true;
     }
     return false;
+  }
+
+  /** Mort (chez le chef, ou annoncée par lui). */
+  die(): void {
+    if (this.state === 'dead') return;
+    this.hp = 0;
+    this.state = 'dead';
+    this.stunT = 0;
+    this.rootT = 0;
+    this.knockX = this.knockY = 0;
+    this.aggro = null;
+    this.respawnT = this.def.respawn;
   }
 
   private respawn(): void {
@@ -152,29 +200,70 @@ export class Mob {
     this.homeX = this.x = this.wanderX = p.x;
     this.homeY = this.y = this.wanderY = p.y;
     this.state = 'idle';
+    this.aggro = null;
     this.roll();
   }
 
-  update(dt: number, host: MobHost): void {
+  /** Perso vivant le plus proche à moins de `range` (null : aucun). */
+  private nearest(players: readonly Player[], range: number): Player | null {
+    let best: Player | null = null;
+    let bestD = range;
+    for (const p of players) {
+      if (p.dead) continue;
+      const d = Math.hypot(p.x - this.x, p.y - this.y);
+      if (d < bestD) {
+        best = p;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  /** `authority` : ce joueur fait vivre les mobs (solo, ou chef du groupe) ; sinon le mob suit l'état reçu. */
+  update(dt: number, host: MobHost, authority: boolean): void {
+    if (!authority) return this.updateCopy(dt);
     if (this.state === 'dead') {
       this.respawnT -= dt;
       if (this.respawnT <= 0) this.respawn();
-      this.updateView(dt, host.player);
+      this.updateView(dt);
       return;
     }
-    const player = host.player;
+    this.rootT = Math.max(0, this.rootT - dt);
+    if (this.rootT > 0) this.knockX = this.knockY = 0;
+    if (this.knockX !== 0 || this.knockY !== 0) {
+      this.x += this.knockX * dt;
+      this.y += this.knockY * dt;
+      const keep = Math.exp(-7 * dt);
+      this.knockX *= keep;
+      this.knockY *= keep;
+      if (Math.hypot(this.knockX, this.knockY) < 8) this.knockX = this.knockY = 0;
+    }
     if (this.stunT > 0) {
       // étourdi : ne bouge pas, n'attaque pas (il reste en poursuite)
       this.stunT = Math.max(0, this.stunT - dt);
-      this.updateView(dt, player);
+      this.updateView(dt);
       return;
     }
-    const toPlayer = Math.hypot(player.x - this.x, player.y - this.y);
     const fromHome = Math.hypot(this.x - this.homeX, this.y - this.homeY);
     this.attackCd = Math.max(0, this.attackCd - dt);
 
-    if (this.state === 'idle' && this.def.aggressive && !player.dead && toPlayer < this.def.aggroRange) this.state = 'chase';
-    if (this.state === 'chase' && (player.dead || fromHome > LEASH)) this.state = 'return';
+    if (this.state === 'idle' && this.aggressive) {
+      const seen = this.nearest(host.players, this.def.aggroRange);
+      if (seen) {
+        this.state = 'chase';
+        this.aggro = seen;
+      }
+    }
+    if (this.state === 'chase') {
+      // perso poursuivi mort ou parti : un autre perso proche prend le relais, sinon le mob rentre
+      if (!this.aggro || this.aggro.dead || !host.players.includes(this.aggro)) this.aggro = this.nearest(host.players, this.def.aggroRange * 1.5);
+      if (!this.aggro || fromHome > LEASH) {
+        this.state = 'return';
+        this.aggro = null;
+      }
+    }
+    const player = this.aggro;
+    const toPlayer = player ? Math.hypot(player.x - this.x, player.y - this.y) : Infinity;
 
     if (this.state === 'idle') {
       this.wanderWait -= dt;
@@ -185,13 +274,14 @@ export class Mob {
         this.wanderWait = rand(1, 3.5);
       }
       this.moveToward(this.wanderX, this.wanderY, this.def.speed * this.speedMul, dt);
-    } else if (this.state === 'chase') {
+    } else if (this.state === 'chase' && player) {
       const reach = this.def.attackRange + 10;
       if (toPlayer > reach) this.moveToward(player.x, player.y, this.def.chaseSpeed * this.speedMul, dt, reach - 4);
       else if (this.attackCd <= 0) {
         this.attackCd = this.def.attackCooldown;
         this.lunge = 1;
-        host.hitPlayer(this, this.damage);
+        this.attacks++;
+        host.hitPlayer(this, player, this.damage);
       }
     } else if (this.state === 'return') {
       // rentre vite, se soigne, ignore le joueur
@@ -204,7 +294,70 @@ export class Mob {
         this.wanderY = this.y;
       }
     }
-    this.updateView(dt, player);
+    if (this.state === 'chase' && player && this.stunT <= 0) this.turnTo(Math.atan2(player.x - this.x, player.y - this.y), dt);
+    this.updateView(dt);
+  }
+
+  /** État à diffuser (chef du groupe). */
+  toRow(): MobRow {
+    return [
+      this.id,
+      Math.round(this.x),
+      Math.round(this.y),
+      Math.ceil(this.hp),
+      this.maxHp,
+      this.level,
+      STATE_CODE[this.state],
+      Math.ceil(this.stunT * 10),
+      Math.round(this.facing * 100),
+      this.attacks,
+    ];
+  }
+
+  /** Applique l'état reçu du chef (copie). */
+  applyRow(r: MobRow): void {
+    const [, x, y, hp, maxHp, level, code, stun, facing, attacks] = r;
+    const state = STATE_OF[code] ?? 'idle';
+    if (level !== this.level || maxHp !== this.maxHp) {
+      this.level = level;
+      this.maxHp = maxHp;
+      this.damage = mobDamage(this.def, level);
+      this.xp = mobXp(this.def, level);
+    }
+    // réapparition ou grand écart : saute directement à la position reçue
+    const respawned = this.state === 'dead' && state !== 'dead';
+    if (respawned || Math.hypot(x - this.x, y - this.y) > 220) {
+      this.x = x;
+      this.y = y;
+      if (respawned) this.hpShown = 1;
+    }
+    this.netX = x;
+    this.netY = y;
+    this.netFacing = facing / 100;
+    if (hp < this.hp) this.flashT = Math.max(this.flashT, 0.08);
+    this.hp = hp;
+    if (state === 'dead') this.die();
+    else this.state = state;
+    this.stunT = stun / 10;
+    if (attacks !== this.attacks) {
+      if (attacks > this.attacks && state === 'chase') this.lunge = 1;
+      this.attacks = attacks;
+    }
+  }
+
+  /** Copie d'un mob du chef : glisse vers la position reçue, se tourne vers le regard reçu. */
+  private updateCopy(dt: number): void {
+    if (this.state !== 'dead') {
+      const k = Math.min(1, dt * 10);
+      this.x += (this.netX - this.x) * k;
+      this.y += (this.netY - this.y) * k;
+      this.facing += angleDiff(this.facing, this.netFacing) * Math.min(1, dt * 10);
+      this.stunT = Math.max(0, this.stunT - dt);
+    } else {
+      // le chef peut partir pendant que le mob est mort : il réapparaîtra quand même (voir update)
+      this.respawnT -= dt;
+    }
+    this.updateView(dt);
   }
 
   /** Écarte deux mobs qui se chevauchent (appelé par le jeu). */
@@ -226,7 +379,7 @@ export class Mob {
     const dx = tx - this.x;
     const dy = ty - this.y;
     const d = Math.hypot(dx, dy);
-    if (d <= stopAt + 0.5) return;
+    if (d <= stopAt + 0.5 || this.rootT > 0) return;
     const step = Math.min(d - stopAt, speed * dt);
     this.x += (dx / d) * step;
     this.y += (dy / d) * step;
@@ -237,7 +390,7 @@ export class Mob {
     this.facing += angleDiff(this.facing, angle) * Math.min(1, dt * 6);
   }
 
-  private updateView(dt: number, player: Player): void {
+  private updateView(dt: number): void {
     const { root, body, wings, tintable } = this.model;
     // mort : le mob tourne, rétrécit et tombe ; réapparition : il grandit
     this.vanish += ((this.state === 'dead' ? 1 : 0) - this.vanish) * Math.min(1, dt * (this.state === 'dead' ? 6 : 3));
@@ -249,7 +402,6 @@ export class Mob {
     this.psyT = Math.max(0, this.psyT - dt);
     this.lunge = Math.max(0, this.lunge - dt * 4);
     this.hpShown = Math.max(this.hpRatio, this.hpShown - dt * 0.8);
-    if (this.state === 'chase' && !stunned) this.turnTo(Math.atan2(player.x - this.x, player.y - this.y), dt);
 
     const s = this.def.scale;
     const hover = (HOVER + Math.sin(this.flapT * 0.5) * 4) * s * (1 - this.vanish * 0.8);
@@ -262,7 +414,7 @@ export class Mob {
     wings[0].rotation.z = flap;
     wings[1].rotation.z = -flap;
 
-    const emissive = this.flashT > 0 ? 0x9a2020 : this.psyT > 0 ? 0x6a20c0 : this.speedMul < 1 ? 0x1f5a8a : 0x000000;
+    const emissive = this.flashT > 0 ? 0x9a2020 : this.psyT > 0 || stunned ? 0x6a20c0 : this.speedMul < 1 ? 0x1f5a8a : 0x000000;
     for (const m of tintable) if (m.emissive.getHex() !== emissive) m.emissive.setHex(emissive);
 
     // étourdi : trois étoiles jaunes qui tournent au-dessus de la tête

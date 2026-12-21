@@ -23,7 +23,7 @@ export interface GroundPlan {
 const CHUNK = 2048;
 export const PATH_RADIUS = 30;
 
-const GRASS = { base: '#78b943', dark: '#5f9e35', mid: '#6cad3c', light: '#8ccb52', pale: '#a3d967' };
+const GRASS = { base: '#55b65a', dark: '#3f9e55', mid: '#4aaa56', light: '#6cc862', pale: '#8ad870' };
 
 /** Motif d'herbe qui se répète (aligné sur le monde). */
 function grassPattern(ctx: Ctx): CanvasPattern {
@@ -138,7 +138,7 @@ function buildMarks(plan: GroundPlan): Mark[][] {
     if (!free(x, y, 30)) continue;
     const forest = plan.forestness(x, y) > 0;
     const dark = rnd() < (forest ? 0.85 : 0.6);
-    const color = dark ? (forest ? '#4a8a2c' : '#5e9f36') : '#94cf58';
+    const color = dark ? (forest ? '#2f8048' : '#3f9e55') : '#7fd068';
     const rx = 30 + rnd() * 50;
     const ry = rx * (0.45 + rnd() * 0.2);
     const seed = Math.floor(rnd() * 1e6);

@@ -18,8 +18,7 @@ export interface MobDef {
   /** Vitesse de flânerie autour du point d'apparition. */
   speed: number;
   chaseSpeed: number;
-  /** Attaque le joueur à vue (sinon seulement quand on le frappe). */
-  aggressive: boolean;
+  /** Distance à laquelle un mob AGRESSIF (voir `AGGRESSIVE_SHARE`) repère un joueur. */
   aggroRange: number;
   attackRange: number;
   attackCooldown: number;
@@ -33,20 +32,19 @@ export interface MobDef {
 export const MOBS: Record<MobSpecies, MobDef> = {
   meadow: {
     id: 'meadow',
-    name: 'Petit Ébat',
+    name: 'Small Ebat',
     texture: 'bat_meadow',
-    scale: 1.1,
+    scale: 0.8,
     levels: [1, 3],
-    hp: 800,
-    hpPerLevel: 280,
+    hp: 100,
+    hpPerLevel: 0,
     dmg: 5,
     dmgPerLevel: 2,
     xp: 10,
     xpPerLevel: 5,
     speed: 45,
     chaseSpeed: 150,
-    aggressive: false,
-    aggroRange: 0,
+    aggroRange: 215,
     attackRange: 46,
     attackCooldown: 1.5,
     respawn: 10,
@@ -54,47 +52,51 @@ export const MOBS: Record<MobSpecies, MobDef> = {
   },
   forest: {
     id: 'forest',
-    name: 'Ébat',
+    name: 'Ebat',
     texture: 'bat_forest',
-    scale: 1.35,
+    scale: 0.95,
     levels: [4, 7],
-    hp: 1900,
-    hpPerLevel: 440,
-    dmg: 12,
-    dmgPerLevel: 3,
-    xp: 30,
-    xpPerLevel: 8,
-    speed: 55,
-    chaseSpeed: 175,
-    aggressive: true,
-    aggroRange: 170,
-    attackRange: 50,
-    attackCooldown: 1.4,
-    respawn: 12,
-    radius: 12,
+    hp: 100,
+    hpPerLevel: 0,
+    dmg: 4,
+    dmgPerLevel: 1.5,
+    xp: 12,
+    xpPerLevel: 5,
+    speed: 48,
+    chaseSpeed: 155,
+    aggroRange: 215,
+    attackRange: 47,
+    attackCooldown: 1.45,
+    respawn: 10,
+    radius: 10,
   },
   elder: {
     id: 'elder',
-    name: 'Capitaine Ébat',
+    name: 'Captain Ebat',
     texture: 'bat_elder',
-    scale: 1.75,
+    scale: 1.15,
     levels: [9, 10],
-    hp: 12000,
-    hpPerLevel: 1200,
-    dmg: 28,
-    dmgPerLevel: 4,
-    xp: 220,
-    xpPerLevel: 30,
-    speed: 40,
-    chaseSpeed: 160,
-    aggressive: true,
-    aggroRange: 220,
-    attackRange: 58,
-    attackCooldown: 1.8,
-    respawn: 40,
-    radius: 14,
+    hp: 130,
+    hpPerLevel: 0,
+    dmg: 3,
+    dmgPerLevel: 1.5,
+    xp: 20,
+    xpPerLevel: 6,
+    speed: 45,
+    chaseSpeed: 155,
+    aggroRange: 230,
+    attackRange: 49,
+    attackCooldown: 1.5,
+    respawn: 15,
+    radius: 10.5,
   },
 };
+
+/**
+ * Part de mobs agressifs dans chaque espèce (nom rouge : ils attaquent d'eux-mêmes un joueur à `aggroRange`) ; les
+ * autres sont passifs (nom blanc). Fixé à la création, dans l'ordre des groupes : identique chez tous les joueurs.
+ */
+export const AGGRESSIVE_SHARE = 0.2;
 
 export function mobMaxHp(def: MobDef, level: number): number {
   return Math.round(def.hp + def.hpPerLevel * (level - 1));

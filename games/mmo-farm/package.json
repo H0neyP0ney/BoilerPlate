@@ -1,7 +1,7 @@
 {
   "name": "@xiao/mmo-farm",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.0.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@poki/netlib": "^0.0.20",
     "three": "^0.187.0"
   },
   "devDependencies": {

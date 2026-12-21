@@ -3,6 +3,12 @@ import { CAMP, FOREST_X, PATH, WORLD_H, WORLD_W } from '../config';
 import { SPAWNS } from '../data/spawns';
 import { PATH_RADIUS, type GroundPlan } from '../art/ground';
 import { clamp, Rng } from '../util';
+import { propSolids, pushOut, type Solid, surfaceUnder, wall } from './solids';
+
+/** Hauteur de marche franchie sans sauter (bord de toit, pente, petit caillou). */
+export const STEP = 8;
+/** Hauteur du perso pour les collisions (un volume au-dessus de sa tête ne le gêne pas). */
+export const BODY_HEIGHT = 64;
 
 export type Zone = 'camp' | 'prairie' | 'forest';
 
@@ -120,6 +126,9 @@ export class World implements GroundPlan {
   /** Points du chemin, espacés de 8 unités. */
   readonly path: { x: number; y: number }[];
   private readonly grid = new Map<number, Obstacle[]>();
+  /** Volumes 3D du décor (plateforme), rangés par case. */
+  readonly solids: Solid[] = [];
+  private readonly solidGrid = new Map<number, Solid[]>();
   private readonly rnd = new Rng(1234);
 
   constructor() {
@@ -155,7 +164,10 @@ export class World implements GroundPlan {
     for (let y = LAKE.y - LAKE.ry; y <= LAKE.y + LAKE.ry; y += 40) {
       for (let x = LAKE.x - LAKE.rx; x <= LAKE.x + LAKE.rx; x += 40) {
         const k = ((x - LAKE.x) / LAKE.rx) ** 2 + ((y - LAKE.y) / LAKE.ry) ** 2;
-        if (k <= 0.85) this.addObstacle(x, y, 30);
+        if (k <= 0.85) {
+          this.addObstacle(x, y, 30);
+          this.addSolid(wall(x, y, 30));
+        }
       }
     }
     this.place('rock_big', LAKE.x + LAKE.rx + 20, LAKE.y + 30);
@@ -175,7 +187,7 @@ export class World implements GroundPlan {
     this.place('well', c.x - 10, c.y - 105, 0);
     for (const [dx, dy] of [[-260, -90], [-40, -150], [270, -95], [-60, 190], [230, 140]] as const) this.place('lantern', c.x + dx, c.y + dy, 0);
     for (const [dx, dy] of [[-215, -110], [-195, -100], [-205, -88]] as const) this.place('barrel', c.x + dx, c.y + dy);
-    for (const [dx, dy] of [[75, -120], [95, -104]] as const) this.place('crate', c.x + dx, c.y + dy, this.rnd.real(-0.3, 0.3));
+    for (const [dx, dy] of [[75, -120], [104, -98]] as const) this.place('crate', c.x + dx, c.y + dy, this.rnd.real(-0.3, 0.3));
     this.place('barrel', c.x + 110, c.y + 225);
     this.place('crate', c.x + 245, c.y + 210, 0.2);
     this.place('hay', c.x - 250, c.y + 330, 0.4);
@@ -201,6 +213,7 @@ export class World implements GroundPlan {
   /** Maison : façade au sud (y = base), profondeur ~100 vers le nord, obstacles sur toute l'emprise. */
   private house(kind: 'house_a' | 'house_b', x: number, y: number, half: number): void {
     this.props.push({ kind, x, y, rot: 0, scale: 1, sx: 1 });
+    for (const so of propSolids(kind, x, y, 0, 1, 1)) this.addSolid(so);
     for (let dx = -half; dx <= half; dx += 24) for (const dy of [-12, -45, -78]) this.addObstacle(x + dx, y + dy, 18);
   }
 
@@ -211,7 +224,9 @@ export class World implements GroundPlan {
     const rot = -Math.atan2(y1 - y0, x1 - x0);
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) / n;
-      this.props.push({ kind: 'fence', x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, rot, scale: 1, sx: len / n / 64 });
+      const p = { kind: 'fence' as const, x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, rot, scale: 1, sx: len / n / 64 };
+      this.props.push(p);
+      for (const so of propSolids('fence', p.x, p.y, rot, 1, p.sx)) this.addSolid(so);
     }
     for (let d = 0; d <= len; d += 16) this.addObstacle(x0 + ((x1 - x0) * d) / len, y0 + ((y1 - y0) * d) / len, 9);
   }
@@ -219,6 +234,7 @@ export class World implements GroundPlan {
   /** Pose un objet ; obstacle à sa base si sa sorte en a un. */
   private place(kind: PropKind, x: number, y: number, rot = this.rnd.real(0, Math.PI * 2), scale = 1): void {
     this.props.push({ kind, x, y, rot, scale, sx: 1 });
+    for (const so of propSolids(kind, x, y, rot, scale, 1)) this.addSolid(so);
     const r = PROP_RADIUS[kind];
     if (r) this.addObstacle(x, y, r * scale);
   }
@@ -309,6 +325,62 @@ export class World implements GroundPlan {
     const list = this.grid.get(key);
     if (list) list.push(o);
     else this.grid.set(key, [o]);
+  }
+
+  private addSolid(s: Solid): void {
+    this.solids.push(s);
+    const r = s.reach;
+    for (let j = Math.floor((s.y - r) / CELL); j <= Math.floor((s.y + r) / CELL); j++) {
+      for (let i = Math.floor((s.x - r) / CELL); i <= Math.floor((s.x + r) / CELL); i++) {
+        const key = this.cellKey(i, j);
+        const list = this.solidGrid.get(key);
+        if (list) list.push(s);
+        else this.solidGrid.set(key, [s]);
+      }
+    }
+  }
+
+  /** Volumes dont la case contient le point (chaque volume est rangé dans toutes les cases qu'il touche). */
+  private solidsNear(x: number, y: number): Solid[] {
+    return this.solidGrid.get(this.cellKey(Math.floor(x / CELL), Math.floor(y / CELL))) ?? [];
+  }
+
+  /**
+   * Sol sous un perso dont les pieds sont à la hauteur `z` : le dessus le plus haut sous lui qui n'est pas plus de
+   * STEP au-dessus de ses pieds (0 = le sol). `margin` : rayon du pied (on tient tant qu'un bout touche).
+   */
+  floorAt(x: number, y: number, z: number, margin: number): number {
+    let floor = 0;
+    for (const s of this.solidsNear(x, y)) {
+      const h = surfaceUnder(s, x, y, margin);
+      if (h > floor && h <= z + STEP) floor = h;
+    }
+    return floor;
+  }
+
+  /**
+   * Déplacement d'un perso (cercle de rayon `r`, pieds à la hauteur `z`) : repoussé par les volumes qui sont des murs
+   * à sa hauteur (dessus à plus de STEP au-dessus de ses pieds, bas sous sa tête) ; les plateformes `oneWay` ne
+   * bloquent jamais. Bords de la carte compris.
+   */
+  move(x: number, y: number, r: number, z: number): { x: number; y: number } {
+    for (let pass = 0; pass < 2; pass++) {
+      for (const s of this.solidsNear(x, y)) {
+        if (s.oneWay || s.bottom >= z + BODY_HEIGHT) continue;
+        const c = pushOut(s, x, y, r);
+        if (!c || c.h <= z + STEP) continue;
+        x = c.x;
+        y = c.y;
+      }
+    }
+    const pad = 60;
+    return { x: clamp(x, pad + r, WORLD_W - pad - r), y: clamp(y, pad + r, WORLD_H - pad - r) };
+  }
+
+  /** Le perso serait-il dans un mur à cette position (et cette hauteur) ? */
+  blockedAt(x: number, y: number, r: number, z: number): boolean {
+    const p = this.move(x, y, r, z);
+    return Math.abs(p.x - x) > 0.5 || Math.abs(p.y - y) > 0.5;
   }
 
   private cellKey(cx: number, cy: number): number {

@@ -30,15 +30,17 @@ export const PLAYER = {
   radius: 14,
   /** Pause (s) après le lancement d'un sort : le perso s'arrête net, même en tenant ZQSD. */
   castPause: 0.25,
-  /** Portée de l'attaque de base (trait magique). */
-  attackRange: 330,
-  attackCooldown: 1.1,
   boltSpeed: 640,
   /** Secondes sans coup donné ni reçu avant la régénération rapide. */
   combatTime: 5,
   respawnDelay: 3,
   /** Part de l'XP du niveau perdue à la mort. */
   deathXpLoss: 0.05,
+  /** Saut (Espace) : vitesse verticale au départ et gravité (unités / s, / s²) : ~120 de haut (v² / 2g), ~0,9 s en l'air. */
+  jumpSpeed: 537,
+  /** « Coyote time » (s) : on peut encore sauter ce temps après avoir quitté un bord en marchant. */
+  coyoteTime: 0.12,
+  gravity: 1200,
   critChance: 0.1,
   critMul: 1.5,
 } as const;
@@ -48,7 +50,7 @@ export const CHEATS = {
   /** Les sorts ne coûtent pas de mana. */
   infiniteMana: true,
   /** Les coups des mobs s'affichent mais n'enlèvent pas de PV. */
-  infiniteHp: true,
+  infiniteHp: false,
 } as const;
 
 /**
@@ -63,10 +65,16 @@ export const CAMERA = {
   /** Facteur de distance par cran de molette. */
   zoomStep: 1.12,
   pitch: 0.82,
-  minPitch: 0.25,
+  minPitch: 0.06,
+  /** Sous cet angle, la caméra lève le regard vers le ciel (part de la distance ajoutée à la hauteur visée). */
+  skyLookBelow: 0.5,
+  skyLook: 0.42,
   maxPitch: 1.35,
   /** Radians par pixel de glissement (clic droit). */
   rotateSpeed: 0.006,
+  /** Lissage de la rotation et du zoom : part de l'écart rattrapée par seconde (plus grand = plus réactif). */
+  rotateSmooth: 14,
+  zoomSmooth: 10,
   /** Hauteur du point visé au-dessus des pieds du mage. */
   lookHeight: 34,
 } as const;

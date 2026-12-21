@@ -5,7 +5,7 @@ répondre, commenter et documenter en français.
 
 - `packages/engine` (`@xiao/engine`) : briques réutilisables. N'importe jamais un jeu.
 - `games/xiao-swarm` : jeu en cours. `games/_starter` : boilerplate minimal des futurs jeux.
-- `games/mmo-farm` (`@xiao/mmo-farm`, branche `MMO`) : jeu solo de farm façon MMO coréen **en 3D (Three.js, pas Phaser)**, caméra en orbite façon Flyff, jeu web libre (pas de SDK) ; `npm run dev:farm` (port 5185) ; commandes, structure et assets provisoires : `games/mmo-farm/README.md`.
+- `games/mmo-farm` (`@xiao/mmo-farm`, branche `MMO`) : jeu de farm façon MMO coréen **en 3D (Three.js, pas Phaser)**, solo ou en groupe P2P (Netlib, jusqu'à 8, chef du groupe = mobs), caméra en orbite façon Flyff, jeu web libre (pas de SDK) ; `npm run dev:farm` (port 5185) ; commandes, structure et assets provisoires : `games/mmo-farm/README.md`.
 - **But final : un boilerplate pour produire d'autres jeux facilement.** Tout code générique (outils de dev, vagues, XP / upgrades, collisions…) va dans `packages/engine` et `_starter`, pas dans `games/xiao-swarm` (voir `docs/ROADMAP.md` § À faire 0).
 - Règles de chargement des fichiers (paquets 1 / 2a / 2b), des replis et de la fabrication des textures procédurales : `docs/CHARGEMENT.md`.
 - Noms et enchaînement des écrans d'interface (ProgressMapScreen, barre de navigation du bas, MultiplayerScreen, LobbyScreen…) : `docs/UI_ECRANS.md`. **Plus d'écran titre (05/11)** : on arrive sur la carte de progression, une barre de navigation du bas « hybrid casual » (`scenes/NavScene.ts`, `NavBar` de l'engine) mène à ARMORY / UPGRADES / PROGRESS / MULTIJOUEUR / OUTFIT ; les mentions de l'écran titre plus bas sont historiques.

@@ -8,6 +8,9 @@ import {
   MeshBasicMaterial,
   PointLight,
   CanvasTexture,
+  CircleGeometry,
+  Sprite,
+  SpriteMaterial,
   ConeGeometry,
   CylinderGeometry,
   DodecahedronGeometry,
@@ -173,6 +176,25 @@ function wheatParts(): Part[] {
   return parts;
 }
 
+/** Touffe de roseaux au bord de l'étang : tiges fines inclinées, feuilles en lames, quelques massettes brunes. */
+function reedParts(): Part[] {
+  const parts: Part[] = [];
+  const stems: [number, number, number, number][] = [[0, 0, 0, 1], [4, 2, 0.12, 0.85], [-4, 1, -0.14, 0.9], [1, -4, 0.08, 0.75], [-2, 4, -0.1, 0.8], [5, -2, 0.2, 0.7]];
+  stems.forEach(([x, z, tilt, k], i) => {
+    const h = 34 * k;
+    parts.push(P(cyl(0.55, 0.9, h, 4), i % 2 ? 0x4f9a36 : 0x3f8a2e, [x + tilt * h * 0.5, h / 2, z], [0, 0, -tilt], 1, false));
+    // massette (épi brun) en haut d'une tige sur deux
+    if (i % 2 === 0) parts.push(P(cyl(1.5, 1.5, 7, 6), 0x7a4a26, [x + tilt * h, h - 2, z], [0, 0, -tilt], 1, false));
+  });
+  // feuilles : lames plates qui s'écartent du pied
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2 + 0.4;
+    const h = 22 + (i % 3) * 5;
+    parts.push(P(cone(1.8, h, 3), i % 2 ? 0x5fae3e : 0x468f30, [Math.cos(a) * 3, h / 2, Math.sin(a) * 3], [Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35], [1, 1, 0.25], false));
+  }
+  return parts;
+}
+
 let PROP_PARTS: Record<PropKind, Part[]> | null = null;
 
 /** Pièces de chaque sorte d'objet du décor (affichées en `InstancedMesh`, une par pièce). */
@@ -267,6 +289,7 @@ export function propParts(): Record<PropKind, Part[]> {
       P(cyl(5, 4, 8, 8), WOOD_LIGHT, [0, 34, 0]),
     ],
     wheat: wheatParts(),
+    reed: reedParts(),
     hay: [P(cyl(16, 16, 30, 10), 0xe6c35a, [0, 16, 0], [0, 0, Math.PI / 2]), P(cyl(16.5, 16.5, 3, 10), 0xc9a040, [0, 16, 0], [0, 0, Math.PI / 2])],
   };
   return PROP_PARTS;
@@ -334,28 +357,27 @@ const hcyl = (rt: number, rb: number, h: number, seg = 8): BufferGeometry => new
  *
  * `HEAD_PROFILE` : une ligne par hauteur `v` (1 = sommet du crâne, 0 = hauteur des yeux, -1 = dessous de la mâchoire),
  * avec à cette hauteur la distance à l'axe de la tête vers l'avant (visage), sur le côté (joue) et vers l'arrière
- * (crâne). Front bombé, léger creux aux yeux, joues pleines, puis le visage se resserre vers un menton pointu qui
- * avance ; sous le menton le volume rentre d'un coup (dessous de mâchoire presque plat, angle net).
+ * (crâne). Tête de chibi : presque une boule, joues rebondies un peu SOUS les yeux (plus larges que le front), bas
+ * du visage court et menton tout rond qui n'avance pas.
  */
 const HEAD_R = 12.5;
 const HEAD_PROFILE: [v: number, front: number, side: number, back: number][] = [
   [1, 0, 0, 0],
-  [0.92, 4.9, 5, 5],
-  [0.8, 7.5, 7.6, 7.7],
-  [0.5, 10.8, 11, 11.1],
-  [0.25, 11.7, 12.2, 12.7],
-  [0, 11.4, 12.5, 13.2],
-  [-0.2, 11.3, 12.3, 12.8],
-  [-0.36, 11.5, 11.7, 11.8],
-  [-0.5, 10.9, 10.4, 10.2],
-  [-0.65, 10.6, 8.3, 8],
-  [-0.78, 10.7, 5.6, 5.6],
-  [-0.86, 10.2, 4, 4.2],
-  [-0.93, 5, 2.6, 3],
+  [0.92, 5, 5.1, 5.2],
+  [0.8, 7.6, 7.7, 7.8],
+  [0.5, 11, 11.2, 11.3],
+  [0.25, 12, 12.4, 12.8],
+  [0, 12.2, 12.8, 13.2],
+  [-0.2, 12.1, 13.1, 12.9],
+  [-0.4, 11.7, 12.7, 12],
+  [-0.58, 10.7, 11.2, 10.4],
+  [-0.74, 8.9, 8.8, 8],
+  [-0.87, 6.3, 5.9, 5.4],
+  [-0.95, 3.6, 3.3, 3],
   [-1, 0, 0, 0],
 ];
-/** Allongement du bas du visage, et forme des coupes horizontales (2 = ellipse, plus = visage plus plat et carré). */
-const HEAD_SHAPE = { long: 1.05, frontPower: 2.5, backPower: 2 };
+/** Allongement du bas du visage (< 1 = visage court), et forme des coupes horizontales (2 = ellipse, plus = visage plus plat et carré). */
+const HEAD_SHAPE = { long: 0.9, frontPower: 2.1, backPower: 2 };
 
 /** Rayons (avant, côté, arrière) à la hauteur `v`, interpolés en douceur entre les lignes du profil. */
 function headRadii(v: number): [number, number, number] {
@@ -401,9 +423,9 @@ function headGeometry(): BufferGeometry {
 /** Formes ajoutées sur la tête (centre du crâne en (0, 11, 0)) : nez en petit coin retroussé, oreilles. */
 function faceParts(head: Object3D, skin: Material, shade: Material): void {
   const y = (v: number): number => 11 + v * HEAD_R * (v < 0 ? HEAD_SHAPE.long : 1);
-  // nez : pyramide à 4 pans, pointe vers l'avant et un peu vers le haut, arête sur le dessus
-  const noseV = -0.37;
-  add(head, new ConeGeometry(1.6, 3.6, 4), skin, [0, y(noseV) - 0.3, headRadii(noseV)[0] + 0.5], [Math.PI / 2 - 0.42, Math.PI / 4, 0], [0.85, 1, 0.85]);
+  // nez : toute petite bille à peine sortie du visage (chibi)
+  const noseV = -0.36;
+  add(head, hsph(0.9, 10, 8), skin, [0, y(noseV), headRadii(noseV)[0] - 0.35], [0, 0, 0], [1.2, 0.85, 0.9]);
   // oreilles : pavillon aplati, un peu en arrière, creux plus sombre
   for (const s of [-1, 1]) {
     const ear = joint(head, [s * (headRadii(-0.12)[1] - 0.5), y(-0.16), -1.6], [0, s * 0.5, s * 0.16]);
@@ -468,9 +490,11 @@ interface FacePalette {
   /** Bouche ouverte en sourire (mage) ou petit trait décidé (Blade). */
   smile: boolean;
   blush: number;
+  /** Mage : yeux plus grands, étoiles dans l'iris, grand sourire ouvert. */
+  sparkle?: boolean;
 }
 
-const MAGE_FACE: FacePalette = { iris: ['#c8f4ff', '#58b8ff', '#2a6ad8', '#122a7a'], irisLine: '#0e2266', brow: '#8a5f2c', smile: true, blush: 0.7 };
+const MAGE_FACE: FacePalette = { iris: ['#d8fbff', '#6cc8ff', '#2f6fe0', '#14287a'], irisLine: '#0e2266', brow: '#b4766a', smile: true, blush: 0.85, sparkle: true };
 const BLADE_FACE: FacePalette = { iris: ['#ffe2b0', '#ff8a3a', '#c8301e', '#5a0e14'], irisLine: '#3a0a10', brow: '#1a1830', smile: false, blush: 0.35 };
 
 function faceTexture(pal: FacePalette = MAGE_FACE): CanvasTexture {
@@ -488,21 +512,23 @@ function faceTexture(pal: FacePalette = MAGE_FACE): CanvasTexture {
 
   // joues : rose diffus et petits traits obliques
   for (const s of [-1, 1]) {
-    const [x, y] = at(s * 0.66, 116);
-    const g = ctx.createRadialGradient(x, y, 0, x, y, 30);
-    g.addColorStop(0, `rgba(255,140,160,${pal.blush})`);
+    // chibi : grosses pommettes rondes, bien roses, juste sous les yeux
+    const [x, y] = at(s * 0.7, 117);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, 34);
+    g.addColorStop(0, `rgba(255,130,155,${Math.min(1, pal.blush * 1.25)})`);
+    g.addColorStop(0.55, `rgba(255,140,160,${pal.blush * 0.6})`);
     g.addColorStop(1, 'rgba(255,140,160,0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.ellipse(x, y, 30, 15, 0, 0, Math.PI * 2);
+    ctx.ellipse(x, y, 34, 20, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // yeux : très grands, iris bleu en dégradé (sombre en haut, lumineux en bas), cils épais, reflets en étoile
+  // yeux : très grands et ronds (chibi), un peu plus bas et écartés, iris en dégradé, cils épais, gros reflets
   for (const s of [-1, 1]) {
-    const [x, y] = at(s * 0.4, 100);
-    const rx = 32;
-    const ry = 40;
+    const [x, y] = at(s * 0.43, 103);
+    const rx = pal.sparkle ? 38 : 35;
+    const ry = pal.sparkle ? 44 : 39;
     const eye = (): void => {
       ctx.beginPath();
       ctx.moveTo(x - rx, y - ry * 0.35);
@@ -558,6 +584,24 @@ function faceTexture(pal: FacePalette = MAGE_FACE): CanvasTexture {
       ctx.arc(ix + dx, iy + dy, r, 0, Math.PI * 2);
       ctx.fill();
     }
+    if (pal.sparkle) {
+      // éclat clair en bas de l'iris et petites étoiles à quatre branches
+      const lo = ctx.createRadialGradient(ix, iy + iry * 0.6, 1, ix, iy + iry * 0.6, irx * 0.8);
+      lo.addColorStop(0, 'rgba(190,245,255,0.55)');
+      lo.addColorStop(1, 'rgba(190,245,255,0)');
+      ctx.fillStyle = lo;
+      ctx.fillRect(ix - irx, iy, irx * 2, iry);
+      ctx.fillStyle = '#ffffff';
+      for (const [dx, dy, r] of [[s * 13, 8, 5], [-s * 12, 10, 3.2], [s * 2, -24, 2.6]] as const) {
+        ctx.beginPath();
+        ctx.moveTo(ix + dx, iy + dy - r * 2);
+        ctx.quadraticCurveTo(ix + dx, iy + dy, ix + dx + r * 2, iy + dy);
+        ctx.quadraticCurveTo(ix + dx, iy + dy, ix + dx, iy + dy + r * 2);
+        ctx.quadraticCurveTo(ix + dx, iy + dy, ix + dx - r * 2, iy + dy);
+        ctx.quadraticCurveTo(ix + dx, iy + dy, ix + dx, iy + dy - r * 2);
+        ctx.fill();
+      }
+    }
     ctx.restore();
     // cils du haut : trait épais qui épouse l'œil, trois pointes vers l'extérieur
     ctx.fillStyle = '#24131c';
@@ -603,12 +647,12 @@ function faceTexture(pal: FacePalette = MAGE_FACE): CanvasTexture {
   }
 
   // petit nez (un point de lumière) et bouche ouverte, langue rose
-  const [nx, ny] = at(0, 111);
+  const [nx, ny] = at(0, 112);
   ctx.fillStyle = 'rgba(220,140,130,0.6)';
   ctx.beginPath();
   ctx.arc(nx, ny, 2, 0, Math.PI * 2);
   ctx.fill();
-  const [mx, my] = at(0, 124);
+  const [mx, my] = at(0, 120);
   if (!pal.smile) {
     // petit sourire en coin, fermé
     ctx.strokeStyle = '#5a1020';
@@ -626,18 +670,20 @@ function faceTexture(pal: FacePalette = MAGE_FACE): CanvasTexture {
   ctx.fillStyle = '#8a1f30';
   ctx.strokeStyle = '#5a1020';
   ctx.lineWidth = 2;
-  // sourire ouvert : bord du haut presque droit, fond arrondi
+  // sourire ouvert : bord du haut presque droit, fond arrondi (plus grand et joyeux pour le mage)
+  const mw = pal.sparkle ? 11 : 8;
+  const mh = pal.sparkle ? 11 : 7;
   ctx.beginPath();
-  ctx.moveTo(mx - 8, my - 3);
-  ctx.quadraticCurveTo(mx, my - 1.5, mx + 8, my - 3);
-  ctx.quadraticCurveTo(mx + 6, my + 7, mx, my + 7);
-  ctx.quadraticCurveTo(mx - 6, my + 7, mx - 8, my - 3);
+  ctx.moveTo(mx - mw, my - 3);
+  ctx.quadraticCurveTo(mx, my - 1, mx + mw, my - 3);
+  ctx.quadraticCurveTo(mx + mw * 0.8, my + mh, mx, my + mh);
+  ctx.quadraticCurveTo(mx - mw * 0.8, my + mh, mx - mw, my - 3);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = '#ff8ea0';
   ctx.beginPath();
-  ctx.ellipse(mx, my + 3.5, 3.6, 2.4, 0, 0, Math.PI * 2);
+  ctx.ellipse(mx, my + mh * 0.55, mw * 0.48, mh * 0.34, 0, 0, Math.PI * 2);
   ctx.fill();
 
   const t = new CanvasTexture(c);
@@ -666,7 +712,7 @@ function hairChain(parent: Object3D, pos: V3, rot: V3, lens: number[], r0: numbe
 }
 
 /** Taille de la tête par rapport au corps (1 = chibi d'origine). */
-const HEAD_SCALE = 1.06;
+const HEAD_SCALE = 1.12;
 /** Corps trapu façon chibi manga : plus large, un peu plus court (la tête garde sa forme). */
 const CHIBI = { wide: 1.2, tall: 0.9 };
 
@@ -723,9 +769,11 @@ export function buildMage(): MageModel {
     gem: own(0x6ac8ff, 0x2a70d0),
     face: toon(0xffffff, { map: faceTexture(), emissive: 0x24170f }),
     skin: own(0xffe3d2, 0x24170f),
-    hair: own(0xf6d68e),
-    hairDark: own(0xd9ae5e),
-    hairTip: own(0xfbe6b4),
+    hair: own(0xf3ab9c),
+    hairDark: own(0xdb8884),
+    hairTip: own(0xfdc6b8),
+    bowMint: own(0x96e2d2, 0x0c2a24),
+    bowLilac: own(0xc6aef2, 0x1e1430),
     hat: own(0x2c2046),
     hatBand: own(0x6a3ab0),
     stocking: toon(0xffffff, { map: stripeTexture() }),
@@ -798,7 +846,7 @@ export function buildMage(): MageModel {
     elbows.push(elbow);
   }
 
-  // ---- tête : visage peint, cheveux blonds aux épaules, mèches devant, chapeau de sorcière
+  // ---- tête : visage peint, longs cheveux rose pêche ondulés, couettes à nœuds pastel, chapeau de sorcière
   const head = joint(torso, [0, 14.2, 0]);
   head.scale.setScalar(HEAD_SCALE);
   add(head, hcyl(2.1, 2.3, 3, 10), m.skin, [0, 0.5, 0]);
@@ -807,12 +855,15 @@ export function buildMage(): MageModel {
   faceParts(head, m.skin, own(0xf0b9a6, 0x24170f));
   add(head, hsph(13.4, 22, 16), m.hair, [0, 12.2, -2.6]);
   add(head, hsph(12.6, 18, 14), m.hairDark, [0, 8.5, -4], [0, 0, 0], [1.1, 1, 0.9]);
-  // arrière : mèches pointues jusqu'aux épaules
+  // arrière : longues mèches ondulées sous les épaules (deux étages de cônes décalés)
   for (let i = 0; i < 11; i++) {
     const a = -1.4 + (i / 10) * 2.8;
     const x = Math.sin(a) * 11.6;
     const z = -Math.cos(a) * 10.4 - 1.2;
-    add(head, new ConeGeometry(3.5, 14 + (i % 3) * 2.5, 8), i % 2 ? m.hair : m.hairDark, [x, 2.5 - (i % 3), z], [Math.PI - Math.cos(a) * 0.25, 0, Math.sin(a) * 0.32]);
+    const len = 20 + (i % 3) * 3;
+    add(head, new ConeGeometry(3.9, len, 8), i % 2 ? m.hair : m.hairDark, [x, 1 - (i % 3), z], [Math.PI - Math.cos(a) * 0.22, 0, Math.sin(a) * 0.3]);
+    // pointe recourbée vers l'extérieur : l'ondulation
+    add(head, new ConeGeometry(2, 7, 8), i % 2 ? m.hairTip : m.hair, [x * 1.12, -9 - (i % 3) * 1.5, z * 1.1], [Math.PI - Math.cos(a) * 0.55, 0, Math.sin(a) * 0.6]);
   }
   // frange : grosses mèches plates balayées vers sa gauche, une longue entre les yeux
   const BANG: [number, number, number, number, number][] = [
@@ -828,11 +879,21 @@ export function buildMage(): MageModel {
   for (const [a0, a1, e1] of [[-0.3, -0.2, 0.52], [0.15, 0.28, 0.5], [0.68, 0.8, 0.4], [-0.75, -0.8, 0.42]]) lock(head, m.hairTip, a0, 1.25, a1, e1, 4, 1.2, 13.8);
   // longues mèches de côté, devant les épaules
   for (const s of [-1, 1]) {
-    add(head, new ConeGeometry(3.4, 17, 10), m.hair, [s * 11.2, 5, 4], [Math.PI + 0.08, 0, -s * 0.16]);
-    add(head, new ConeGeometry(2.4, 12, 10), m.hairTip, [s * 9.6, 6.5, 6.6], [Math.PI + 0.12, 0, -s * 0.08]);
+    add(head, new ConeGeometry(3.6, 21, 10), m.hair, [s * 11.4, 3, 4], [Math.PI + 0.08, 0, -s * 0.16]);
+    add(head, new ConeGeometry(2.5, 14, 10), m.hairTip, [s * 9.8, 5.5, 6.6], [Math.PI + 0.12, 0, -s * 0.08]);
   }
-  // deux mèches dans le dos (3 segments qui ondulent)
-  const tails = ([1, -1] as const).map((s) => hairChain(head, [s * 6, 6, -9.5], [0.25, 0, s * 0.1], [7, 6, 5], 3.6, m.hair, m.hairTip));
+  // deux couettes sur les côtés (4 segments qui ondulent), écartées par une base fixe ; nœud menthe à sa droite
+  // (-x), lavande à sa gauche (+x)
+  const tails = ([1, -1] as const).map((s) => {
+    const base = joint(head, [s * 12.6, 13.5, -4.5], [0.1, 0, s * 0.1]);
+    add(base, hsph(4.6, 14, 10), m.hair, [0, -0.5, 0], [0, 0, 0], [1, 1.1, 1]);
+    const bow = joint(base, [s * 0.6, 3.6, 2.6], [-0.2, s * 0.75, 0]);
+    bow.scale.setScalar(1.3);
+    const mat = s > 0 ? m.bowLilac : m.bowMint;
+    for (const k of [-1, 1]) add(bow, new ConeGeometry(3.4, 6.5, 12), mat, [k * 3.4, 0.4, 0], [0, 0, (k * Math.PI) / 2 + k * 0.18]);
+    add(bow, hsph(1.7, 12, 10), mat, [0, 0, 0.4]);
+    return hairChain(base, [0, -1.5, 0], [0, 0, 0], [8, 8, 7, 6], 4.4, m.hair, m.hairTip);
+  });
   // chapeau : large bord, cône en deux parties au bout plié vers l'arrière, bandeau, ornement et petit nœud
   const hat = joint(head, [0, 21, -1.2], [-0.2, 0, 0.1]);
   hat.scale.setScalar(1.18);
@@ -1076,6 +1137,7 @@ const BAT_COLORS: Record<MobSpecies, { body: number; belly: number; wing: number
   meadow: { body: 0xf28bb0, belly: 0xffd6e2, wing: 0xd8608e, ear: 0xffb8cf },
   forest: { body: 0xd83a3a, belly: 0xffb48a, wing: 0xa82a32, ear: 0xff8a7a },
   elder: { body: 0x7d4fc8, belly: 0xc6a8f0, wing: 0x55308f, ear: 0xb48cff },
+  wolf: { body: 0x8a8f9c, belly: 0xd8dce4, wing: 0x5a5f6c, ear: 0x6a6f7c },
 };
 
 export interface BatModel {
@@ -1146,4 +1208,334 @@ export function buildBat(species: MobSpecies): BatModel {
     wings.push(pivot);
   }
   return { root, body, wings: [wings[0], wings[1]], tintable: [bodyMat, bellyMat, wingMat, earMat] };
+}
+
+// ---------------------------------------------------------------- familier et butin
+
+export interface FoxModel {
+  root: Group;
+  /** Corps (bond vertical, tangage). */
+  body: Group;
+  head: Group;
+  tail: Group;
+  /** Pattes : avant gauche, avant droite, arrière gauche, arrière droite (pivot à l'épaule / la hanche). */
+  legs: [Group, Group, Group, Group];
+}
+
+/** Renard familier : corps orange, poitrail et bout de queue blancs, chaussettes brun foncé, grandes oreilles. Regarde vers +z. */
+export function buildFox(): FoxModel {
+  const root = new Group();
+  const body = new Group();
+  body.position.y = 13;
+  root.add(body);
+  const fur = own(0xf2862e);
+  const cream = own(0xfff2dc);
+  const sock = own(0x5a3320);
+  const dark = own(0x1c1430);
+  const white = own(0xffffff, 0x555555);
+  const pink = own(0xff9aa8);
+  // tronc allongé (capsule couchée) et poitrail
+  add(body, new CapsuleGeometry(7.5, 11, 8, 16), fur, [0, 0, 0], [Math.PI / 2, 0, 0]);
+  add(body, sph(6.2, 14, 10), cream, [0, -1.6, 6.5], [0, 0, 0], [1, 1.05, 0.9]);
+  // tête : crâne rond, museau en pointe crème, truffe, yeux, oreilles
+  const head = new Group();
+  head.position.set(0, 7, 10);
+  body.add(head);
+  add(head, sph(7.4, 16, 12), fur, [0, 0, 0], [0, 0, 0], [1.08, 0.95, 1]);
+  add(head, sph(4.5, 12, 10), cream, [0, -2.2, 3.2], [0, 0, 0], [1.25, 0.8, 1]);
+  add(head, new ConeGeometry(3.4, 8, 10), cream, [0, -1.6, 8], [Math.PI / 2, 0, 0]);
+  add(head, sph(1.5, 8, 6), dark, [0, -1.3, 12]);
+  for (const s of [-1, 1]) {
+    add(head, sph(2.1, 12, 10), dark, [s * 3.2, 1.2, 5.6], [0, 0, 0], [1, 1.25, 0.6]);
+    add(head, sph(0.7, 6, 4), white, [s * 3.2 + 0.6, 2.1, 6.6]);
+    add(head, sph(1.3, 8, 6), pink, [s * 4.6, -1.4, 5.2], [0, 0, 0], [1, 0.6, 0.5]);
+    add(head, new ConeGeometry(3.6, 9, 8), fur, [s * 4.2, 7.5, -0.5], [0, 0, -s * 0.28]);
+    add(head, new ConeGeometry(2, 5.5, 8), dark, [s * 4.6, 9.2, 0.6], [0, 0, -s * 0.28]);
+  }
+  // queue touffue qui remonte, bout blanc
+  const tail = new Group();
+  tail.position.set(0, 2, -11);
+  body.add(tail);
+  add(tail, sph(5, 14, 10), fur, [0, 3, -5], [-0.7, 0, 0], [1, 1, 1.7]);
+  add(tail, sph(4, 12, 10), cream, [0, 8.5, -11], [-0.9, 0, 0], [1, 1, 1.3]);
+  // pattes (pivot en haut)
+  const legs = ([[-4, 7], [4, 7], [-4, -7], [4, -7]] as const).map(([x, z]) => {
+    const g = new Group();
+    g.position.set(x, -3, z);
+    body.add(g);
+    add(g, new CylinderGeometry(1.9, 1.6, 8, 8), fur, [0, -4, 0]);
+    add(g, sph(2, 10, 8), sock, [0, -9, 0.4], [0, 0, 0], [1, 0.8, 1.2]);
+    return g;
+  });
+  return { root, body, head, tail, legs: [legs[0], legs[1], legs[2], legs[3]] };
+}
+
+/** Pièce d'or : disque épais doré à liseré, frappé d'une étoile en relief. */
+export function buildCoin(): Group {
+  const g = new Group();
+  const gold = own(0xffc93a, 0x5a3a00);
+  const rim = own(0xd8901c, 0x3a2000);
+  add(g, new CylinderGeometry(6, 6, 2, 20), rim, [0, 0, 0], [Math.PI / 2, 0, 0]);
+  add(g, new CylinderGeometry(4.8, 4.8, 2.4, 20), gold, [0, 0, 0], [Math.PI / 2, 0, 0]);
+  return g;
+}
+
+/** Potion de vie posée au sol : fiole ronde rouge, goulot, bouchon de liège. */
+export function buildPotionDrop(): Group {
+  const g = new Group();
+  const glass = own(0xe8f4ff, 0x30404a);
+  const red = own(0xf02040, 0x6a0010);
+  const cork = own(0xc98a45);
+  add(g, sph(6.5, 16, 12), red, [0, 6.5, 0]);
+  add(g, new CylinderGeometry(2.4, 2.8, 4.5, 12), glass, [0, 14, 0]);
+  add(g, new CylinderGeometry(2.8, 2.6, 3, 12), cork, [0, 17.5, 0]);
+  add(g, sph(1.6, 8, 6), own(0xffffff, 0xaaaaaa), [-2.6, 9, 4.6]);
+  return g;
+}
+
+let beamTex: CanvasTexture | null = null;
+/** Dégradé vertical (opaque en bas, transparent en haut) pour les colonnes de lumière du butin. */
+function lootBeamTexture(): CanvasTexture {
+  if (beamTex) return beamTex;
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createLinearGradient(0, 64, 0, 0);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.35, 'rgba(255,255,255,.55)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 4, 64);
+  beamTex = new CanvasTexture(c);
+  return beamTex;
+}
+
+let haloTex: CanvasTexture | null = null;
+/** Tache ronde douce (blanc au centre → transparent) : halo au sol et autour des objets du butin. */
+function lootHaloTexture(): CanvasTexture {
+  if (haloTex) return haloTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.3, 'rgba(255,255,255,.55)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  haloTex = new CanvasTexture(c);
+  return haloTex;
+}
+
+/** Colonne de lumière du butin rare ou mieux (`LOOT_BEAM`) : hauteur, rayons, opacités, éclat du cœur (> 1 : bloom). */
+export const LOOT_BEAM = {
+  height: 230,
+  /** Colonne de la couleur de la rareté. */
+  radius: [5, 8] as const,
+  opacity: 0.5,
+  /** Cœur blanc teinté, plus brillant que le seuil du bloom. */
+  core: { radius: 1.6, opacity: 0.6, boost: 1.35, white: 0.25 },
+  /** Gaine large et pâle autour de la colonne. */
+  sheath: { radius: [11, 15] as const, height: 0.6, opacity: 0.14 },
+  /** Halo posé au sol et halo autour de l'objet. */
+  ground: { size: 56, opacity: 0.32 },
+  aura: { size: 28, opacity: 0.5, boost: 1 },
+};
+
+/** Matériaux d'éclat d'un objet au sol, avec leur opacité de base (pulsation dans `Loot.update`). */
+export interface LootGlow {
+  group: Object3D;
+  mats: { mat: MeshBasicMaterial | SpriteMaterial; base: number }[];
+}
+
+/**
+ * Objet d'équipement posé au sol (PROVISOIRE) : petite bourse nouée, de la couleur de sa rareté (beige pour un objet
+ * normal), et pour un objet rare ou mieux une colonne de lumière de cette couleur (façon loot de Diablo) ;
+ * `userData.beam` : matériau de la colonne (pulsation dans `Loot.update`).
+ */
+export function buildGearDrop(color: number, beam: boolean): Group {
+  const g = new Group();
+  const cloth = own(beam ? color : 0xd9c29a, beam ? new Color(color).multiplyScalar(0.25).getHex() : 0x2a2010);
+  const tie = own(0x8a5a2a, 0x1a0e00);
+  add(g, sph(6.5, 16, 12), cloth, [0, 6, 0], [0, 0, 0], [1.1, 0.95, 1.1]);
+  add(g, new CylinderGeometry(2.2, 3.2, 3.5, 12), cloth, [0, 12.5, 0]);
+  add(g, new TorusGeometry(2.6, 0.9, 6, 14), tie, [0, 11.8, 0], [Math.PI / 2, 0, 0]);
+  add(g, new ConeGeometry(3.6, 3, 10), cloth, [0, 15.5, 0], [Math.PI, 0, 0]);
+  add(g, sph(1.4, 8, 6), own(0xffffff, 0xaaaaaa), [-2.6, 8.5, 4.6]);
+  if (beam) {
+    const B = LOOT_BEAM;
+    const fx = new Group();
+    const glow: LootGlow = { group: fx, mats: [] };
+    const basic = (c: Color, opacity: number, map: CanvasTexture): MeshBasicMaterial => {
+      const m = new MeshBasicMaterial({ color: c, map, transparent: true, opacity, blending: AdditiveBlending, depthWrite: false, side: DoubleSide });
+      glow.mats.push({ mat: m, base: opacity });
+      return m;
+    };
+    const tint = new Color(color);
+    const column = (r0: number, r1: number, h: number, mat: MeshBasicMaterial): void => {
+      const m = new Mesh(new CylinderGeometry(r0, r1, h, 16, 1, true), mat);
+      m.position.y = h / 2;
+      m.renderOrder = 6;
+      fx.add(m);
+    };
+    // cœur : blanc teinté de la rareté, au-dessus du seuil du bloom (il « brûle » et diffuse sa couleur)
+    const core = tint.clone().lerp(new Color(0xffffff), B.core.white).multiplyScalar(B.core.boost);
+    column(B.core.radius, B.core.radius * 1.3, B.height, basic(core, B.core.opacity, lootBeamTexture()));
+    column(B.radius[0], B.radius[1], B.height, basic(tint, B.opacity, lootBeamTexture()));
+    column(B.sheath.radius[0], B.sheath.radius[1], B.height * B.sheath.height, basic(tint, B.sheath.opacity, lootBeamTexture()));
+    // halo au sol
+    const disc = new Mesh(new CircleGeometry(B.ground.size / 2, 32), basic(tint, B.ground.opacity, lootHaloTexture()));
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.y = 0.6;
+    disc.renderOrder = 6;
+    fx.add(disc);
+    // halo lumineux autour de l'objet (sprite toujours face à la caméra)
+    const aura = new SpriteMaterial({ color: tint.clone().multiplyScalar(B.aura.boost), map: lootHaloTexture(), transparent: true, opacity: B.aura.opacity, blending: AdditiveBlending, depthWrite: false });
+    glow.mats.push({ mat: aura, base: B.aura.opacity });
+    const sp = new Sprite(aura);
+    sp.scale.setScalar(B.aura.size);
+    sp.position.y = 9;
+    sp.renderOrder = 7;
+    fx.add(sp);
+    g.add(fx);
+    g.userData.glow = glow;
+  }
+  return g;
+}
+
+/** Couleurs des trois slimes bleus : gelée, ventre plus clair, reflet. */
+const SLIME_COLORS: Record<MobSpecies, { jelly: number; belly: number; deep: number }> = {
+  meadow: { jelly: 0x6cc8ff, belly: 0xbfe9ff, deep: 0x2f8fd8 },
+  forest: { jelly: 0x3a8cf0, belly: 0x8cc4ff, deep: 0x1a5cc0 },
+  elder: { jelly: 0x2456c8, belly: 0x6a96ff, deep: 0x10308a },
+  wolf: { jelly: 0x8a8f9c, belly: 0xd8dce4, deep: 0x5a5f6c },
+};
+
+export interface SlimeModel {
+  root: Group;
+  /** Corps (sauts, écrasement à l'atterrissage). */
+  body: Group;
+  /** Matériaux colorés (teinte d'éclair / de sort via `emissive`). */
+  tintable: MeshToonMaterial[];
+}
+
+export interface WolfModel extends SlimeModel {
+  head: Group;
+  tail: Group;
+  /** Pattes : avant gauche, avant droite, arrière gauche, arrière droite (pivot à l'épaule / la hanche). */
+  legs: [Group, Group, Group, Group];
+}
+
+/** Hauteur du centre du tronc du loup au-dessus du sol (pattes tendues). */
+export const WOLF_HOVER = 17;
+
+/**
+ * Loup gris (PROVISOIRE) : tronc allongé, poitrail et collerette crème, dos plus sombre, tête au long museau, oreilles
+ * pointues, yeux jaunes sous des sourcils froncés, crocs, queue touffue basse. Regarde vers +z, centre du tronc à
+ * l'origine de `body`, pattes jusqu'à y = -WOLF_HOVER.
+ */
+export function buildWolf(): WolfModel {
+  const root = new Group();
+  const body = new Group();
+  root.add(body);
+  const fur = own(0x8a8f9c);
+  const back = own(0x5a5f6c);
+  const cream = own(0xe4e6ec);
+  const dark = own(0x1a1c24);
+  const eye = own(0xffd23a, 0x5a4000);
+  const white = own(0xffffff, 0x555555);
+  const nose = own(0x2a2a30);
+  // tronc, dos plus sombre, collerette de poils (cônes) autour du cou
+  add(body, new CapsuleGeometry(8.5, 15, 8, 16), fur, [0, 0, 0], [Math.PI / 2, 0, 0]);
+  add(body, new CapsuleGeometry(6.5, 13, 6, 12), back, [0, 3.6, -1], [Math.PI / 2, 0, 0], [1.05, 1, 0.75]);
+  add(body, sph(8, 14, 10), cream, [0, -1.5, 8.5], [0, 0, 0], [1, 1.1, 0.9]);
+  for (let i = 0; i < 7; i++) {
+    const a = -1.2 + (i / 6) * 2.4;
+    add(body, new ConeGeometry(2.6, 7, 6), i % 2 ? cream : fur, [Math.sin(a) * 7.5, -3 + Math.cos(a) * 1.5, 10 + Math.cos(a) * 2], [Math.PI * 0.85, 0, -Math.sin(a) * 0.5]);
+  }
+  // tête : crâne, museau long, truffe, mâchoire, crocs, yeux jaunes et sourcils froncés, oreilles pointues
+  const head = new Group();
+  head.position.set(0, 8, 15);
+  body.add(head);
+  add(head, sph(7.2, 16, 12), fur, [0, 0, 0], [0, 0, 0], [1.05, 0.95, 1.05]);
+  add(head, sph(4.6, 12, 10), back, [0, 3, -1.5], [0, 0, 0], [1.1, 0.7, 1.1]);
+  add(head, new CylinderGeometry(2.6, 4.2, 9, 10), fur, [0, -1.6, 7], [Math.PI / 2, 0, 0], [1, 1, 0.8]);
+  add(head, sph(3.4, 10, 8), cream, [0, -3.4, 7.5], [0, 0, 0], [1, 0.55, 1.4]);
+  add(head, sph(1.7, 8, 6), nose, [0, -0.8, 11.6], [0, 0, 0], [1.2, 0.9, 1]);
+  for (const s of [-1, 1]) {
+    add(head, new ConeGeometry(0.6, 2.2, 5), white, [s * 1.5, -4.6, 9.8], [Math.PI, 0, 0]);
+    add(head, sph(1.6, 10, 8), eye, [s * 3.3, 1.4, 5.2], [0, 0, 0], [1, 0.8, 0.6]);
+    add(head, sph(0.8, 6, 4), dark, [s * 3.3, 1.3, 6]);
+    add(head, box(3.6, 0.9, 1), dark, [s * 3.2, 3, 5.4], [0, 0, s * 0.4]);
+    add(head, new ConeGeometry(2.6, 7, 6), fur, [s * 3.8, 7.2, -1], [-0.15, 0, -s * 0.2]);
+    add(head, new ConeGeometry(1.4, 4.4, 6), cream, [s * 3.8, 6.4, -0.2], [-0.15, 0, -s * 0.2]);
+  }
+  // queue touffue, portée basse
+  const tail = new Group();
+  tail.position.set(0, 3, -15);
+  body.add(tail);
+  add(tail, sph(4.2, 12, 10), fur, [0, -2, -6], [0.9, 0, 0], [1, 1, 2.1]);
+  add(tail, sph(3, 10, 8), cream, [0, -6.5, -10.5], [1.1, 0, 0], [1, 1, 1.4]);
+  // pattes (pivot en haut), pieds crème
+  const legs = ([[-4.5, 9], [4.5, 9], [-4.5, -9], [4.5, -9]] as const).map(([x, z]) => {
+    const g = new Group();
+    g.position.set(x, -3, z);
+    body.add(g);
+    add(g, new CylinderGeometry(2.4, 1.8, 12, 8), z > 0 ? fur : back, [0, -6, 0]);
+    add(g, sph(2.3, 10, 8), cream, [0, -12.6, 0.6], [0, 0, 0], [1, 0.75, 1.3]);
+    return g;
+  });
+  return { root, body, head, tail, legs: [legs[0], legs[1], legs[2], legs[3]], tintable: [fur, back, cream] };
+}
+
+/**
+ * Slime bleu (PROVISOIRE) : boule de gelée ronde et basse, ventre plus clair, gros yeux brillants, petite bouche
+ * souriante, joues roses, reflet blanc. Le centre du corps est à l'origine de `body`, le dessous à y = -SLIME_HALF.
+ * Capitaine : petite couronne dorée et cache-œil.
+ */
+export const SLIME_HALF = 11;
+export function buildSlime(species: MobSpecies): SlimeModel {
+  const c = SLIME_COLORS[species];
+  const root = new Group();
+  const body = new Group();
+  root.add(body);
+  const jelly = own(c.jelly, new Color(c.deep).multiplyScalar(0.18).getHex());
+  const belly = own(c.belly);
+  const deep = own(c.deep);
+  const white = own(0xffffff, 0x666666);
+  const dark = own(0x10183a);
+  const pink = own(0xff8fb4, 0x3a1020);
+  // gelée : sphère écrasée, base un peu plus large, petit bourrelet en bas
+  add(body, new SphereGeometry(15, 28, 20), jelly, [0, 0, 0], [0, 0, 0], [1.12, SLIME_HALF / 15, 1.12]);
+  add(body, new TorusGeometry(13.5, 3.2, 10, 28), deep, [0, -SLIME_HALF + 3, 0], [Math.PI / 2, 0, 0]);
+  add(body, sph(9, 16, 12), belly, [0, -3, 9], [0, 0, 0], [1.15, 0.75, 0.55]);
+  // reflets : grosse tache ovale en haut à gauche, petit point
+  add(body, sph(3.6, 12, 8), white, [-6.5, 7, 8], [0, 0, -0.5], [1.4, 0.75, 0.5]);
+  add(body, sph(1.4, 8, 6), white, [-2, 9, 7.6]);
+  for (const s of [-1, 1]) {
+    // yeux : grands ovales sombres, deux reflets
+    add(body, sph(3.2, 14, 10), dark, [s * 5.2, 1.5, 14.2], [0, 0, 0], [0.9, 1.25, 0.45]);
+    add(body, sph(1.2, 8, 6), white, [s * 5.2 - 0.9, 3, 15.4]);
+    add(body, sph(0.6, 6, 4), white, [s * 5.2 + 0.9, 0.4, 15.5]);
+    add(body, sph(2.2, 10, 6), pink, [s * 9.6, -2.6, 12.4], [0, s * 0.5, 0], [1, 0.55, 0.35]);
+  }
+  // bouche : petit sourire
+  add(body, new TorusGeometry(1.7, 0.5, 6, 12, Math.PI), dark, [0, -1.6, 15.3], [0, 0, Math.PI]);
+  if (species === 'elder') {
+    const gold = own(GOLD, 0x3a2a00);
+    const crown = new Group();
+    crown.position.set(0, SLIME_HALF - 0.5, -1);
+    body.add(crown);
+    add(crown, new CylinderGeometry(6, 6.5, 3.5, 16, 1, true), gold, [0, 1.6, 0]);
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      add(crown, new ConeGeometry(1.4, 4, 6), gold, [Math.sin(a) * 6, 5, Math.cos(a) * 6]);
+    }
+    add(crown, sph(1.3, 8, 6), own(0xff3a5a, 0x3a0010), [0, 1.8, 6.4]);
+    // cache-œil (œil droit du mob = côté -x) et sa lanière
+    add(body, new CylinderGeometry(3.6, 3.6, 1, 14), dark, [-5.2, 1.6, 14.9], [Math.PI / 2, 0, 0]);
+    add(body, new TorusGeometry(15.6, 0.6, 4, 30), dark, [0, 3, 0.5], [0.15, 0, 0.4]);
+  }
+  return { root, body, tintable: [jelly, belly, deep] };
 }

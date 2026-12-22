@@ -3,7 +3,7 @@
  * touches réglables par case (`game/bindings.ts` : attack, spell1…spell6).
  */
 
-export type SpellId = 'attack' | 'blink' | 'nova' | 'frost' | 'mind' | 'barrier' | 'root' | 'slash' | 'dash' | 'whirl';
+export type SpellId = 'attack' | 'blink' | 'nova' | 'frost' | 'mind' | 'barrier' | 'root' | 'slash' | 'dash' | 'whirl' | 'potion' | 'laser';
 
 /** `cursor` : lancé sous la souris, `self` : autour du joueur, `target` : sur la cible sélectionnée. */
 export type SpellAim = 'cursor' | 'self' | 'target';
@@ -12,6 +12,10 @@ export interface SpellDef {
   id: SpellId;
   /** Attaque de base (auto-attaque de la cible, sans mana ni recharge). */
   auto?: boolean;
+  /** Objet activable (case d'objet de la barre, après les sorts) : se lance comme un sort, sans pose ni arrêt. */
+  item?: boolean;
+  /** Soin rendu au lanceur (PV). */
+  heal?: number;
   name: string;
   desc: string;
   icon: string;
@@ -34,7 +38,22 @@ export interface SpellDef {
 
 const base = { range: 0, radius: 0, dmgMul: 0, duration: 0, slow: 0, stunChance: 0, stunTime: 0 };
 
+/** Cases d'objets de la barre d'action (communes à toutes les classes), touches `item1`… de `game/bindings.ts`. */
+export const ITEM_BAR: SpellId[] = ['potion'];
+
 export const SPELLS: Record<SpellId, SpellDef> = {
+  potion: {
+    ...base,
+    id: 'potion',
+    item: true,
+    name: 'Health Potion',
+    desc: 'Drink to restore 30 HP.\nMonsters sometimes drop potions: your fox brings them back.',
+    icon: 'icon_potion',
+    aim: 'self',
+    mana: 0,
+    cooldown: 1.5,
+    heal: 30,
+  },
   attack: {
     ...base,
     id: 'attack',
@@ -46,7 +65,8 @@ export const SPELLS: Record<SpellId, SpellDef> = {
     mana: 0,
     cooldown: 0,
     range: 330,
-    dmgMul: 1,
+    // 3× les sorts de zone (Arcane Nova ×1)
+    dmgMul: 3,
   },
   blink: {
     ...base,
@@ -69,7 +89,8 @@ export const SPELLS: Record<SpellId, SpellDef> = {
     mana: 18,
     cooldown: 1,
     radius: 150,
-    dmgMul: 1.6,
+    // sort de zone de référence : le Magic Bolt fait 3× plus ; plus fort que Mind Assault
+    dmgMul: 1,
     stunChance: 0.15,
     stunTime: 2,
   },
@@ -96,7 +117,7 @@ export const SPELLS: Record<SpellId, SpellDef> = {
     icon: 'icon_barrier',
     aim: 'self',
     mana: 22,
-    cooldown: 10,
+    cooldown: 3,
     radius: 47,
     dmgMul: 0.9,
     duration: 6,
@@ -125,6 +146,20 @@ export const SPELLS: Record<SpellId, SpellDef> = {
     cooldown: 0.5,
     range: 380,
     radius: 85,
+    dmgMul: 0.8,
+  },
+  laser: {
+    ...base,
+    id: 'laser',
+    name: 'Arcane Laser',
+    desc: 'Hold the key to charge, release to fire a huge beam toward the cursor that pushes you back.\nThe longer the charge (up to 1 s), the farther it reaches. Pierces every monster in its path.',
+    icon: 'icon_laser',
+    aim: 'cursor',
+    mana: 35,
+    cooldown: 3,
+    // portée = longueur du rayon ; rayon = demi-largeur du rayon (zone touchée)
+    range: 720,
+    radius: 30,
     dmgMul: 2.4,
   },
   // ---- Blade
@@ -173,6 +208,20 @@ export const WHIRL = { tick: 0.3, speedMul: 0.75 } as const;
 /** Pas de l'ombre : durée de la ruée (s) et distance derrière la cible (en plus de son rayon). */
 /** Élan après un Blink : durée (s), vitesse de déplacement × `speedMul`, traits de vitesse émis par seconde. */
 /** Arcane Nova : temps de préparation avant l'explosion (s), puis temps de retour à la pose normale (s). */
+/**
+ * Laser arcanique, sort à charge : garder la touche (perso immobile, il tourne vers le curseur) ; il part tout seul à
+ * pleine charge au bout de `charge` s, ou dès qu'on lâche la touche. La portée grandit avec la charge : `minRange` (part
+ * de la portée du sort) au tout début, la portée entière à pleine charge ; le recul du lanceur suit la même part.
+ * Durée d'affichage du rayon (s), recul donné aux mobs touchés dans le sens du tir et au lanceur vers l'arrière
+ * (`recoil`, unités/s à pleine charge, freiné comme un recul de mob : ~recoil / 7 unités).
+ */
+export const LASER = { charge: 1, minRange: 0.2, beam: 0.5, knock: 260, recoil: 600 } as const;
+
+/** Portée du laser pour une charge `k` (0 à 1). */
+export function laserRange(k: number): number {
+  const f = LASER.minRange + (1 - LASER.minRange) * Math.min(1, Math.max(0, k));
+  return SPELLS.laser.range * f;
+}
 export const NOVA_CAST = { windup: 0.32, recover: 0.4 } as const;
 /**
  * Barrière psychique : un mob qui touche le dôme est repoussé (`knock` : vitesse de recul, unités/s) et blessé ; un

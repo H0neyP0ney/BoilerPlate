@@ -172,6 +172,34 @@ function makeIcons(): void {
     }
     blob(ctx, 24, 25, 3.5, '#d8fff4');
   });
+  icon('icon_potion', ['#ff8a8a', '#7a1430'], (ctx) => {
+    // fiole ronde de liquide rouge, goulot, bouchon de liège, reflet
+    ctx.beginPath();
+    ctx.arc(24, 30, 13, 0, Math.PI * 2);
+    paint(ctx, '#e8f4ff', '#1a0a18', 2.5);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(24, 30, 11.5, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = '#e0203a';
+    ctx.fillRect(10, 27, 28, 20);
+    ctx.fillStyle = '#ff5a6a';
+    ctx.beginPath();
+    ctx.ellipse(24, 27, 11.5, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.roundRect(19.5, 10, 9, 9, 2);
+    paint(ctx, '#e8f4ff', '#1a0a18', 2.5);
+    ctx.beginPath();
+    ctx.roundRect(18.5, 5, 11, 7, 3);
+    paint(ctx, '#c98a45', '#1a0a18', 2.5);
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    ctx.beginPath();
+    ctx.ellipse(18.5, 25, 2.6, 5, 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    for (const [x, y] of [[29, 33], [25, 38]] as const) blob(ctx, x, y, 1.6, '#ffb0b8');
+  });
   icon('icon_barrier', ['#9a5cff', '#2a0c60'], (ctx) => {
     // dôme violet translucide posé sur son anneau, reflet et éclats d'impact
     ctx.beginPath();
@@ -204,6 +232,25 @@ function makeIcons(): void {
       ctx.ellipse(24, ry, 16, 6, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
+  });
+  icon('icon_laser', ['#4fd2ff', '#1a3fb0'], (ctx) => {
+    // rayon en diagonale qui part d'une boule d'énergie, avec un éclat au bout
+    ctx.lineCap = 'round';
+    for (const [w, col] of [[13, '#0b1d5c'], [9, '#7fe8ff'], [4, '#ffffff']] as const) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(14, 35);
+      ctx.lineTo(40, 9);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(13, 36, 8, 0, Math.PI * 2);
+    paint(ctx, '#ffffff', '#0b1d5c', 2.5);
+    blob(ctx, 13, 36, 4, '#7fe8ff');
+    star(ctx, 39, 10, 6, 0.4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
   });
   icon('icon_mind', ['#b46cff', '#4a1aa0'], (ctx) => {
     // un œil violet au centre d'ondes psychiques

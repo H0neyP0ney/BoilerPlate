@@ -5,7 +5,7 @@
     <!-- pas de traduction automatique (Chrome) : elle casse l'interface et ralentit le jeu (textes mis à jour à chaque image) -->
     <meta name="google" content="notranslate" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <title>MMO Farm 3D</title>
+    <title>Xiao Flyff</title>
     <style>
       html, body {
         margin: 0;
@@ -19,9 +19,75 @@
       }
       #game { width: 100%; height: 100%; }
       canvas { display: block; outline: none; }
+      /* écran de chargement (PROVISOIRE) : visible dès la page, piloté par window.__boot, retiré par main.ts */
+      #boot {
+        position: fixed; inset: 0; z-index: 100;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+        background: radial-gradient(circle at 50% 40%, #c9ecff 0%, #9fd8f5 45%, #6fb7e0 100%);
+        font-family: "Arial Rounded MT Bold", "Trebuchet MS", "Segoe UI", Arial, sans-serif;
+        color: #fff; transition: opacity 0.4s;
+      }
+      #boot.done { opacity: 0; pointer-events: none; }
+      #boot h1 {
+        margin: 0; font-size: 46px; letter-spacing: 1px;
+        text-shadow: -2px -2px 0 #2c4f73, 2px -2px 0 #2c4f73, -2px 2px 0 #2c4f73, 2px 2px 0 #2c4f73, 0 4px 0 #2c4f73;
+      }
+      #boot .bar {
+        width: min(360px, 70vw); height: 18px; padding: 3px; box-sizing: content-box;
+        border-radius: 12px; background: #2c4f73; box-shadow: 0 3px 0 rgba(0, 0, 0, 0.2);
+      }
+      #boot .bar i {
+        display: block; height: 100%; width: 0; border-radius: 9px;
+        background: linear-gradient(#ffe27a, #f5b52e); box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.55);
+        transition: width 0.2s;
+      }
+      #boot .txt {
+        font-size: 18px;
+        text-shadow: -1px -1px 0 #2c4f73, 1px -1px 0 #2c4f73, -1px 1px 0 #2c4f73, 1px 1px 0 #2c4f73;
+      }
     </style>
   </head>
   <body>
+    <div id="boot">
+      <h1>Xiao Flyff</h1>
+      <div class="bar"><i></i></div>
+      <div class="txt">Loading… 0%</div>
+    </div>
+    <script>
+      // Barre de chargement : pendant le téléchargement du jeu (taille inconnue), elle avance toute seule vers 60 %
+      // en ralentissant ; main.ts annonce ensuite les vraies étapes (window.__boot.set) puis la retire (done).
+      (function () {
+        var root = document.getElementById('boot');
+        var fill = root.querySelector('.bar i');
+        var txt = root.querySelector('.txt');
+        var p = 0;
+        var label = 'Loading…';
+        function draw() {
+          fill.style.width = (p * 100).toFixed(1) + '%';
+          txt.textContent = label + ' ' + Math.round(p * 100) + '%';
+        }
+        var creep = setInterval(function () {
+          p += (0.6 - p) * 0.06;
+          draw();
+        }, 100);
+        window.__boot = {
+          set: function (value, text) {
+            clearInterval(creep);
+            p = Math.max(p, value);
+            if (text) label = text;
+            draw();
+          },
+          done: function () {
+            clearInterval(creep);
+            p = 1;
+            label = 'Ready!';
+            draw();
+            root.classList.add('done');
+            setTimeout(function () { root.remove(); }, 450);
+          },
+        };
+      })();
+    </script>
     <div id="game"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

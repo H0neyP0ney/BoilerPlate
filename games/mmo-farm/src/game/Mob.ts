@@ -1,7 +1,7 @@
 import { Group, Mesh, MeshBasicMaterial, OctahedronGeometry, type Scene, Vector3 } from 'three';
 import { mobDamage, mobMaxHp, mobXp, type MobDef } from '../data/mobs';
 import type { SpawnGroup } from '../data/spawns';
-import { buildBat, type BatModel } from '../render/models';
+import { buildSlime, buildWolf, SLIME_HALF, type SlimeModel, WOLF_HOVER, type WolfModel } from '../render/models';
 import type { MobRow } from '../net/protocol';
 import { angleDiff, rand, randInt } from '../util';
 import type { Player } from './Player';
@@ -14,6 +14,8 @@ export interface MobHost {
   readonly players: readonly Player[];
   readonly now: number;
   hitPlayer(mob: Mob, player: Player, damage: number): void;
+  /** Position corrigée hors des volumes du décor (les slimes marchent : ils contournent arbres, rochers, maisons). */
+  solid?(x: number, y: number, r: number): { x: number; y: number };
 }
 
 const STATE_CODE: Record<MobState, number> = { idle: 0, chase: 1, return: 2, dead: 3 };
@@ -21,16 +23,21 @@ const STATE_OF: MobState[] = ['idle', 'chase', 'return', 'dead'];
 
 /** Au-delà de cette distance de son point d'apparition, un mob abandonne et rentre. */
 const LEASH = 1950;
-/** Hauteur de vol du corps (× échelle du mob). */
-const HOVER = 30;
+/** Hauteur du centre du corps au repos (× échelle du mob) : le slime est posé au sol. */
+const HOVER = SLIME_HALF;
+/** Sauts du slime : hauteur (× échelle) et cadence (rad/s du cycle) en flânant et en poursuite. */
+const HOP = { height: 9, idle: 7, chase: 13 } as const;
 
 const STAR_GEO = new OctahedronGeometry(3, 0);
 const STAR_MAT = new MeshBasicMaterial({ color: 0xffe066 });
 
 let nextId = 1;
 
-/** Une chauve-souris (Ébat) : IA (flâne, poursuit, rentre), PV, modèle 3D. Position au sol : (x, y) du plan. */
+/** Un slime bleu : IA (flâne, poursuit, rentre), PV, modèle 3D. Position au sol : (x, y) du plan. */
 export class Mob {
+  /** Hauteur du terrain (collines), posée par le jeu (`World.heightAt`) : les slimes sautillent dessus. */
+  static ground: (x: number, y: number) => number = () => 0;
+
   readonly id = nextId++;
   readonly def: MobDef;
   level = 1;
@@ -52,6 +59,8 @@ export class Mob {
   private wanderX: number;
   private wanderY: number;
   private wanderWait = 0;
+  /** Temps passé à viser le même point de flânerie. */
+  private wanderT = 0;
   private attackCd = 0;
   private respawnT = 0;
   private flapT = Math.random() * 10;
@@ -74,7 +83,11 @@ export class Mob {
   private netFacing = 0;
   /** Animation de mort (0 → 1) ou d'apparition (1 → 0). */
   private vanish = 0;
-  private readonly model: BatModel;
+  private readonly model: SlimeModel;
+  /** Loup : le même modèle, avec pattes, tête et queue animées. */
+  private readonly wolf: WolfModel | null;
+  /** Cycle du trot du loup (rad). */
+  private gaitT = Math.random() * 10;
   private readonly stars = new Group();
 
   constructor(
@@ -88,7 +101,8 @@ export class Mob {
     const p = this.randomHomePoint();
     this.homeX = this.x = this.wanderX = p.x;
     this.homeY = this.y = this.wanderY = p.y;
-    this.model = buildBat(def.id);
+    this.wolf = def.body === 'wolf' ? buildWolf() : null;
+    this.model = this.wolf ?? buildSlime(def.id);
     this.model.body.scale.setScalar(def.scale);
     for (let i = 0; i < 3; i++) this.stars.add(new Mesh(STAR_GEO, STAR_MAT));
     this.stars.visible = false;
@@ -126,7 +140,7 @@ export class Mob {
 
   /** Hauteur du centre du corps au-dessus du sol. */
   get bodyY(): number {
-    return HOVER * this.def.scale;
+    return Mob.ground(this.x, this.y) + (this.wolf ? WOLF_HOVER : HOVER) * this.def.scale;
   }
 
   /** Centre du corps (3D). */
@@ -237,6 +251,7 @@ export class Mob {
       this.knockX *= keep;
       this.knockY *= keep;
       if (Math.hypot(this.knockX, this.knockY) < 8) this.knockX = this.knockY = 0;
+      this.collide(host);
     }
     if (this.stunT > 0) {
       // étourdi : ne bouge pas, n'attaque pas (il reste en poursuite)
@@ -267,8 +282,12 @@ export class Mob {
 
     if (this.state === 'idle') {
       this.wanderWait -= dt;
-      if (this.wanderWait <= 0 && Math.hypot(this.wanderX - this.x, this.wanderY - this.y) < 6) {
-        const p = this.randomHomePoint();
+      this.wanderT += dt;
+      // point atteint (ou inatteignable : bloqué derrière un obstacle plus de 6 s) : on en tire un autre
+      if ((this.wanderWait <= 0 && Math.hypot(this.wanderX - this.x, this.wanderY - this.y) < 6) || this.wanderT > 6) {
+        this.wanderT = 0;
+        let p = this.randomHomePoint();
+        if (host.solid) p = host.solid(p.x, p.y, this.def.radius * this.def.scale);
         this.wanderX = p.x;
         this.wanderY = p.y;
         this.wanderWait = rand(1, 3.5);
@@ -295,7 +314,16 @@ export class Mob {
       }
     }
     if (this.state === 'chase' && player && this.stunT <= 0) this.turnTo(Math.atan2(player.x - this.x, player.y - this.y), dt);
+    this.collide(host);
     this.updateView(dt);
+  }
+
+  /** Le slime marche : poussé hors des volumes du décor (il glisse le long d'un arbre, d'un rocher, d'un mur). */
+  private collide(host: MobHost): void {
+    if (!host.solid) return;
+    const p = host.solid(this.x, this.y, this.def.radius * this.def.scale);
+    this.x = p.x;
+    this.y = p.y;
   }
 
   /** État à diffuser (chef du groupe). */
@@ -391,41 +419,94 @@ export class Mob {
   }
 
   private updateView(dt: number): void {
-    const { root, body, wings, tintable } = this.model;
+    const root = this.model.root;
     // mort : le mob tourne, rétrécit et tombe ; réapparition : il grandit
     this.vanish += ((this.state === 'dead' ? 1 : 0) - this.vanish) * Math.min(1, dt * (this.state === 'dead' ? 6 : 3));
     root.visible = this.vanish < 0.98;
     if (!root.visible) return;
     const stunned = this.stunT > 0;
-    this.flapT += dt * (stunned ? 3 : this.state === 'chase' ? 16 : 10);
+    this.flapT += dt * (stunned ? 3 : this.state === 'chase' ? HOP.chase : HOP.idle);
     this.flashT = Math.max(0, this.flashT - dt);
     this.psyT = Math.max(0, this.psyT - dt);
     this.lunge = Math.max(0, this.lunge - dt * 4);
     this.hpShown = Math.max(this.hpRatio, this.hpShown - dt * 0.8);
 
     const s = this.def.scale;
-    const hover = (HOVER + Math.sin(this.flapT * 0.5) * 4) * s * (1 - this.vanish * 0.8);
-    root.position.set(this.x, 0, this.y);
-    root.rotation.y = this.facing;
-    body.position.set(0, hover, Math.sin(this.lunge * Math.PI) * 12 * s);
-    body.scale.setScalar(s * (1 - this.vanish));
-    body.rotation.set(this.lunge * 0.3, this.vanish * 6, this.vanish * 1.2);
-    const flap = Math.sin(this.flapT) * 0.75;
-    wings[0].rotation.z = flap;
-    wings[1].rotation.z = -flap;
+    if (this.wolf) this.poseWolf(this.wolf, dt, stunned);
+    else this.poseSlime(dt, stunned);
 
     const emissive = this.flashT > 0 ? 0x9a2020 : this.psyT > 0 || stunned ? 0x6a20c0 : this.speedMul < 1 ? 0x1f5a8a : 0x000000;
-    for (const m of tintable) if (m.emissive.getHex() !== emissive) m.emissive.setHex(emissive);
+    for (const m of this.model.tintable) if (m.emissive.getHex() !== emissive) m.emissive.setHex(emissive);
 
     // étourdi : trois étoiles jaunes qui tournent au-dessus de la tête
+    const body = this.model.body;
     this.stars.visible = stunned;
     if (stunned) {
       this.stars.rotation.y = -this.facing;
       this.stars.children.forEach((st, i) => {
         const a = this.flapT * 2.5 + (i * Math.PI * 2) / 3;
-        st.position.set(Math.cos(a) * 16 * s, hover + 24 * s, Math.sin(a) * 16 * s);
+        st.position.set(Math.cos(a) * 16 * s, body.position.y + 18 * s, Math.sin(a) * 16 * s);
         st.rotation.y = a * 2;
       });
     }
+  }
+
+  /** En mouvement (poursuite, retour, ou flânerie vers un point encore loin) ? */
+  private get walking(): boolean {
+    return this.state === 'chase' || this.state === 'return' || Math.hypot(this.wanderX - this.x, this.wanderY - this.y) > 4;
+  }
+
+  /**
+   * Loup : trot (pattes en diagonale), le corps rebondit un peu et tangue, la tête suit, la queue remue ; au coup,
+   * il se jette en avant tête baissée. Mort : il tourne et rétrécit comme les slimes.
+   */
+  private poseWolf(w: WolfModel, dt: number, stunned: boolean): void {
+    const s = this.def.scale;
+    const still = stunned || this.rootT > 0;
+    const move = !still && this.walking ? 1 : 0;
+    const run = this.state === 'chase' || this.state === 'return' ? 1 : 0;
+    this.gaitT += dt * (still ? 0 : move ? (run ? 15 : 9) : 0);
+    const g = this.gaitT;
+    const amp = move * (run ? 0.75 : 0.45);
+    const swing = Math.sin(g) * amp;
+    // diagonales : avant gauche + arrière droite, puis l'autre paire
+    w.legs[0].rotation.x = swing;
+    w.legs[3].rotation.x = swing;
+    w.legs[1].rotation.x = -swing;
+    w.legs[2].rotation.x = -swing;
+    const k = s * (1 - this.vanish);
+    const bob = Math.abs(Math.cos(g)) * 1.8 * move * (run ? 1.4 : 1);
+    const breathe = Math.sin(this.flapT * 0.35) * 0.4 * (1 - move);
+    const lunge = Math.sin(this.lunge * Math.PI);
+    const { root, body } = this.model;
+    root.position.set(this.x, Mob.ground(this.x, this.y), this.y);
+    root.rotation.y = this.facing;
+    body.position.set(0, (WOLF_HOVER + bob + breathe) * k, lunge * 14 * s);
+    body.scale.setScalar(Math.max(0.001, k));
+    body.rotation.set(Math.sin(g * 2) * 0.04 * move + lunge * 0.28, this.vanish * 6, 0);
+    w.head.rotation.set(-0.08 * run + lunge * 0.35 + Math.sin(g * 2) * 0.05 * move, 0, 0);
+    w.tail.rotation.set(-0.15 * run, Math.sin(this.flapT * (move ? 1.2 : 0.5)) * (move ? 0.35 : 0.2), 0);
+  }
+
+  /** Slime : petits sauts. */
+  private poseSlime(_dt: number, stunned: boolean): void {
+    const s = this.def.scale;
+    // petits sauts : |sin| du cycle (posé un instant entre deux sauts), écrasé à l'atterrissage, étiré en l'air
+    const moving = this.walking;
+    const ph = this.flapT * 0.5;
+    const hopK = stunned || this.rootT > 0 ? 0 : moving ? 1 : 0.25;
+    const lift = Math.abs(Math.sin(ph)) * HOP.height * s * hopK;
+    const land = Math.max(0, 1 - Math.abs(Math.sin(ph)) * 4) * hopK;
+    const wob = Math.sin(this.flapT * 0.9) * 0.04;
+    const { root, body } = this.model;
+    const sy = 1 - 0.2 * land + 0.1 * (lift / (HOP.height * s || 1)) * hopK + wob;
+    const sxz = 1 + 0.14 * land - 0.04 * hopK * (lift / (HOP.height * s || 1)) - wob * 0.6;
+    const k = s * (1 - this.vanish);
+    root.position.set(this.x, Mob.ground(this.x, this.y), this.y);
+    root.rotation.y = this.facing;
+    // le dessous reste au sol quand il s'écrase
+    body.position.set(0, HOVER * s * sy * (1 - this.vanish) + lift, Math.sin(this.lunge * Math.PI) * 12 * s);
+    body.scale.set(k * sxz, k * sy, k * sxz);
+    body.rotation.set(this.lunge * 0.3, this.vanish * 6, 0);
   }
 }

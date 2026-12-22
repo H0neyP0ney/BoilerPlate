@@ -17,8 +17,10 @@ import {
   Mesh,
   MeshBasicMaterial,
   NormalBlending,
+  PlaneGeometry,
   RepeatWrapping,
   Points,
+  Quaternion,
   RingGeometry,
   type Scene,
   ShaderMaterial,
@@ -176,6 +178,32 @@ export class Fx {
     this.glow = new Particles(scene, AdditiveBlending);
   }
 
+  /** Hauteur du terrain (collines) : posée par le jeu (`World.heightAt`). */
+  ground: (x: number, z: number) => number = () => 0;
+
+  /**
+   * Cale un effet « posé au sol » sur le terrain : au rendu, il est remonté de la hauteur du terrain sous lui (la plus
+   * haute entre son centre et 4 points à 70 % de son rayon, pour qu'un grand disque ne s'enfonce pas dans une pente).
+   * La position voulue par le code reste celle du sol plat (y petit) : rien à changer chez l'appelant.
+   */
+  private onGround(m: Mesh, spread = true): void {
+    let off = 0;
+    m.onBeforeRender = () => {
+      const e = m.matrixWorld.elements;
+      const x = e[12];
+      const z = e[14];
+      off = this.ground(x, z);
+      if (spread) {
+        const r = Math.abs(m.scale.x) * 0.7;
+        off = Math.max(off, this.ground(x + r, z), this.ground(x - r, z), this.ground(x, z + r), this.ground(x, z - r));
+      }
+      e[13] += off;
+    };
+    m.onAfterRender = () => {
+      m.matrixWorld.elements[13] -= off;
+    };
+  }
+
   update(dt: number): void {
     this.glow.update(dt);
     // une animation lancée par une autre pendant ce tour (fin d'un délai qui lance un effet) va dans la nouvelle
@@ -208,6 +236,7 @@ export class Fx {
     m.rotation.x = -Math.PI / 2;
     m.position.y = y;
     m.renderOrder = 2;
+    this.onGround(m);
     this.scene.add(m);
     return m;
   }
@@ -253,6 +282,7 @@ export class Fx {
     m.rotation.x = -Math.PI / 2;
     m.position.y = y;
     m.renderOrder = 3;
+    this.onGround(m);
     this.scene.add(m);
     return m;
   }
@@ -268,50 +298,49 @@ export class Fx {
    * arcs blancs qui tournent autour en se resserrant ; le tout s'efface en ~0,7 s.
    */
   moveMarker(x: number, z: number): void {
-    const halo = this.flat('disc', 0xff5a7a, 0.5, true, 1);
-    const core = this.flat('disc', 0xffa030, 0.95, true, 1.1);
-    const dot = this.flat('disc', 0xffffff, 1, true, 1.2);
-    const rim = this.flat('ring', 0xffc890, 0.9, true, 1.15);
-    rim.geometry = new RingGeometry(0.86, 1, 48);
-    // arcs : deux portions d'anneau fin, opposées
+    // rendu normal (pas additif), dessiné par-dessus tout (relief, herbe, perso) : lisible sans briller
+    const halo = this.flat('disc', 0xff8a5a, 0.22, false, 1);
+    const outline = this.flat('ring', 0x5a2410, 0.55, false, 1.05);
+    outline.geometry = new RingGeometry(0.8, 1, 48);
+    const rim = this.flat('ring', 0xffb060, 0.9, false, 1.1);
+    rim.geometry = new RingGeometry(0.84, 0.98, 48);
+    const dot = this.flat('disc', 0xffe2b0, 0.95, false, 1.2);
+    // arcs : deux portions d'anneau fin, opposées, qui se resserrent en tournant
     const arcs = [0, Math.PI].map((start) => {
-      const m = this.flat('ring', 0xffffff, 0.9, true, 1.3);
-      m.geometry = new RingGeometry(0.95, 1, 40, 1, start, Math.PI * 0.62);
+      const m = this.flat('ring', 0xfff0d8, 0.8, false, 1.3);
+      m.geometry = new RingGeometry(0.93, 1, 40, 1, start, Math.PI * 0.62);
       return m;
     });
-    const all = [halo, core, dot, rim, ...arcs];
-    for (const m of all) {
+    const all = [halo, outline, rim, dot, ...arcs];
+    all.forEach((m, i) => {
       m.position.x = x;
       m.position.z = z;
-    }
-    const glow = this.glowSprite(0xff8a50, 60, 0.8);
-    glow.position.set(x, 6, z);
+      const mat = m.material as MeshBasicMaterial;
+      mat.depthTest = false;
+      m.renderOrder = 30 + i;
+      m.frustumCulled = false;
+    });
+    const base = all.map((m) => (m.material as MeshBasicMaterial).opacity);
     this.animate(
       0.7,
       (k) => {
         const pop = k < 0.15 ? k / 0.15 : 1;
         const fade = k < 0.45 ? 1 : 1 - (k - 0.45) / 0.55;
-        halo.scale.setScalar(26 * pop);
-        core.scale.setScalar(13 * pop * (1 + Math.sin(k * 22) * 0.06));
-        dot.scale.setScalar(6 * pop);
+        halo.scale.setScalar(22 * pop);
+        outline.scale.setScalar(17 * pop);
         rim.scale.setScalar(16 * pop);
-        (halo.material as MeshBasicMaterial).opacity = 0.5 * fade;
-        (core.material as MeshBasicMaterial).opacity = 0.95 * fade;
-        (dot.material as MeshBasicMaterial).opacity = fade;
-        (rim.material as MeshBasicMaterial).opacity = 0.9 * fade;
+        dot.scale.setScalar(4.5 * pop * (1 + Math.sin(k * 22) * 0.08));
         arcs.forEach((m, i) => {
-          m.scale.setScalar(46 - 14 * k + i * 5);
+          m.scale.setScalar(40 - 12 * k + i * 4);
           m.rotation.z = (i ? -1 : 1) * (k * 5 + i);
-          (m.material as MeshBasicMaterial).opacity = 0.9 * fade;
         });
-        glow.scale.setScalar(60 * pop);
-        glow.material.opacity = 0.8 * fade;
+        all.forEach((m, i) => ((m.material as MeshBasicMaterial).opacity = base[i] * fade));
       },
       () => {
+        outline.geometry.dispose();
         rim.geometry.dispose();
         for (const m of arcs) m.geometry.dispose();
         for (const m of all) this.dispose(m);
-        this.dispose(glow);
       },
     );
   }
@@ -454,6 +483,7 @@ export class Fx {
       new MeshBasicMaterial({ color, map, transparent: true, opacity, depthWrite: false, side: DoubleSide }),
     );
     m.renderOrder = 19;
+    this.onGround(m, false);
     this.scene.add(m);
     return m;
   }
@@ -465,6 +495,7 @@ export class Fx {
       new MeshBasicMaterial({ color, transparent: true, opacity, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
     );
     m.renderOrder = 20;
+    this.onGround(m, false);
     this.scene.add(m);
     return m;
   }
@@ -533,6 +564,49 @@ export class Fx {
         m.geometry.dispose();
         this.dispose(m);
       },
+    );
+  }
+
+  /**
+   * Éclaboussure d'un pas dans l'eau en (x, z), surface de l'eau à la hauteur `y` : gouttes blanches et bleu clair
+   * qui jaillissent et retombent, rond qui s'élargit sur l'eau. `k` : force (1 = un pas, ~2 = retombée d'un saut).
+   */
+  splash(x: number, z: number, y: number, k = 1): void {
+    const n = Math.round(9 * k);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = rand(25, 70) * Math.sqrt(k);
+      this.glow.emit({
+        x: x + Math.cos(a) * 4,
+        y: y + 1,
+        z: z + Math.sin(a) * 4,
+        vx: Math.cos(a) * s,
+        vy: rand(70, 140) * Math.sqrt(k),
+        vz: Math.sin(a) * s,
+        color: Math.random() < 0.5 ? 0xffffff : 0x9fdcff,
+        size: rand(4, 7.5),
+        sizeEnd: 2,
+        life: rand(0.35, 0.55),
+        gravity: 520,
+        drag: 0.6,
+        alpha: 0.85,
+      });
+    }
+    // rond sur l'eau (pas calé sur le terrain : il reste à la surface)
+    const m = new Mesh(this.ringGeo, new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false }));
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, y + 0.4, z);
+    m.renderOrder = 2;
+    this.scene.add(m);
+    const r = 14 * k;
+    this.animate(
+      0.55,
+      (t) => {
+        const rr = r * (0.35 + 0.65 * (1 - (1 - t) * (1 - t)));
+        m.scale.set(rr, rr, 1);
+        (m.material as MeshBasicMaterial).opacity = 0.8 * (1 - t);
+      },
+      () => this.dispose(m),
     );
   }
 
@@ -717,6 +791,111 @@ export class Fx {
     );
   }
 
+  /** Croix de soin « + » blanche à liseré (teintée par le matériau). */
+  private crossTex?: CanvasTexture;
+  private healCross(): CanvasTexture {
+    if (this.crossTex) return this.crossTex;
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    const plus = (w: number, a: number): void => {
+      g.fillStyle = `rgba(255,255,255,${a})`;
+      g.beginPath();
+      g.roundRect(32 - w / 2, 8, w, 48, w / 3);
+      g.roundRect(8, 32 - w / 2, 48, w, w / 3);
+      g.fill();
+    };
+    g.filter = 'blur(4px)';
+    plus(22, 0.55);
+    g.filter = 'none';
+    plus(14, 1);
+    this.crossTex = new CanvasTexture(c);
+    return this.crossTex;
+  }
+
+  /**
+   * Potion de vie bue : gaine de lumière verte qui monte autour du perso (suit `at`, ses pieds), halo vert sur le corps,
+   * disque et anneau au sol, croix de soin « + » vertes qui montent en se balançant, étincelles (~1,2 s).
+   */
+  potionHeal(at: () => Vector3): void {
+    const H = 120;
+    const DUR = 1.2;
+    const tex = this.beamTexture();
+    const geo = new CylinderGeometry(1, 1, 1, 24, 1, true);
+    geo.translate(0, 0.5, 0); // origine en BAS : la gaine monte depuis les pieds
+    const layers = [
+      { color: 0x149a38, r: 30, o: 0.34 },
+      { color: 0x5ae878, r: 18, o: 0.4 },
+    ].map((l) => {
+      const m = new Mesh(geo, new MeshBasicMaterial({ color: l.color, map: tex, transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }));
+      m.renderOrder = 23;
+      this.scene.add(m);
+      return { m, ...l };
+    });
+    const halo = this.glowSprite(0x1f9a3a, 10, 0);
+    const disc = this.flat('disc', 0x1a8a34, 0, true, 1.5);
+    const crosses = Array.from({ length: 6 }, (_, i) => {
+      const s = new Sprite(new SpriteMaterial({ map: this.healCross(), color: i % 2 ? 0x9dff7a : 0x4af070, transparent: true, opacity: 0, blending: AdditiveBlending, depthWrite: false }));
+      s.renderOrder = 24;
+      this.scene.add(s);
+      return { s, a: (i / 6) * Math.PI * 2 + rand(-0.3, 0.3), d: rand(16, 30), delay: i * 0.09 + rand(0, 0.05), size: rand(18, 24), sway: rand(0, 6) };
+    });
+    const p0 = at();
+    this.ring(p0.x, p0.z, 60, 0x5ff07a, 500, 6);
+    this.animate(
+      DUR,
+      (k) => {
+        const t = k * DUR;
+        const p = at();
+        const grow = 1 - (1 - Math.min(1, t / 0.25)) ** 3;
+        const fade = t < DUR - 0.45 ? 1 : (DUR - t) / 0.45;
+        for (const l of layers) {
+          l.m.position.set(p.x, p.y, p.z);
+          l.m.scale.set(l.r * (0.7 + 0.3 * grow), H * grow, l.r * (0.7 + 0.3 * grow));
+          l.m.rotation.y = -t * 4;
+          (l.m.material as MeshBasicMaterial).opacity = l.o * fade;
+        }
+        halo.position.set(p.x, p.y + 32, p.z);
+        halo.scale.setScalar(60 + 10 * Math.sin(t * 10));
+        halo.material.opacity = 0.32 * grow * fade;
+        disc.position.set(p.x, p.y + 1.5, p.z);
+        disc.scale.setScalar(36 + 10 * grow);
+        (disc.material as MeshBasicMaterial).opacity = 0.22 * fade;
+        for (const c of crosses) {
+          const u = (t - c.delay) / 0.85;
+          if (u < 0 || u > 1) {
+            c.s.material.opacity = 0;
+            continue;
+          }
+          const a = c.a + u * 1.2;
+          c.s.position.set(p.x + Math.cos(a) * c.d + Math.sin(u * 9 + c.sway) * 4, p.y + 15 + u * 85, p.z + Math.sin(a) * c.d);
+          const pop = u < 0.15 ? u / 0.15 : 1;
+          c.s.scale.setScalar(c.size * (0.5 + 0.7 * pop - 0.2 * u));
+          c.s.material.opacity = Math.min(1, pop) * (u > 0.65 ? (1 - u) / 0.35 : 1);
+        }
+        if (t < DUR - 0.3 && Math.random() < 0.8) {
+          const a = rand(0, Math.PI * 2);
+          const d = rand(6, 28);
+          this.glow.emit({ x: p.x + Math.cos(a) * d, y: p.y + rand(0, 20), z: p.z + Math.sin(a) * d, vx: 0, vy: rand(70, 150), vz: 0, color: Math.random() < 0.5 ? 0x3fd860 : 0x9ff0a0, size: rand(5, 9), sizeEnd: 0, life: rand(0.5, 0.8), drag: 0.8 });
+        }
+      },
+      () => {
+        for (const l of layers) {
+          (l.m.material as MeshBasicMaterial).dispose();
+          this.scene.remove(l.m);
+        }
+        for (const c of crosses) {
+          c.s.material.dispose();
+          this.scene.remove(c.s);
+        }
+        geo.dispose();
+        tex.dispose();
+        this.dispose(halo);
+        this.dispose(disc);
+      },
+    );
+  }
+
   glowSprite(color: number, size: number, opacity = 1): Sprite {
     const s = new Sprite(new SpriteMaterial({ map: this.dotTex, color, transparent: true, opacity, blending: AdditiveBlending, depthWrite: false }));
     s.scale.set(size, size, 1);
@@ -805,7 +984,8 @@ export class Fx {
   }
 
   /** Éclair bleu entre deux points (téléportation) : cœur blanc, halo bleu, étincelles. */
-  lightning(a: Vector3, b: Vector3, ms: number): void {
+  /** `arch` : l'éclair se cambre vers le haut entre ses deux bouts (relie deux corps sans frôler le sol). */
+  lightning(a: Vector3, b: Vector3, ms: number, arch = false): void {
     const dir = b.clone().sub(a);
     const len = dir.length();
     const side = new Vector3(-dir.z, 0, dir.x).normalize();
@@ -814,7 +994,9 @@ export class Fx {
     for (let i = 0; i <= n; i++) {
       const t = i / n;
       const off = i === 0 || i === n ? 0 : rand(-1, 1) * Math.min(26, len * 0.09);
-      pts.push(a.clone().addScaledVector(dir, t).addScaledVector(side, off).add(new Vector3(0, i === 0 || i === n ? 0 : rand(-12, 12), 0)));
+      const lift = arch ? Math.sin(t * Math.PI) * Math.min(70, len * 0.18) : 0;
+      const jitter = i === 0 || i === n ? 0 : arch ? rand(-6, 6) : rand(-12, 12);
+      pts.push(a.clone().addScaledVector(dir, t).addScaledVector(side, off).add(new Vector3(0, lift + jitter, 0)));
     }
     const core = this.tube(pts, 1.8, 0xffffff, 1, false);
     const halo = this.tube(pts, 6, 0x4ab8ff, 0.55, false);
@@ -1084,5 +1266,133 @@ export class Fx {
       const s = rand(280, 380);
       this.glow.emit({ x, y: rand(6, 20), z, vx: Math.cos(a) * s, vy: rand(0, 40), vz: Math.sin(a) * s, color: i % 2 ? 0xffa040 : 0xffe08a, size: 20, sizeEnd: 4, life: 0.45, drag: 3 });
     }
+  }
+
+  /**
+   * Charge du Laser arcanique (PROVISOIRE), tenue tant que le joueur garde la touche : boule bleu-blanc qui grossit au
+   * cristal du bâton (`tip`), particules qui affluent de plus en plus loin et de plus en plus nombreuses, et (`aim` :
+   * son propre perso) bande de visée au sol le long du futur rayon, qui s'allonge avec la portée `len(k)`.
+   * `update(k, dt, …)` à chaque image (k : charge de 0 à 1), `end()` pour tout retirer.
+   */
+  laserCharge(width: number, len: (k: number) => number, aim: boolean, tip: () => Vector3): { update(k: number, dt: number, x: number, z: number, dx: number, dz: number): void; end(): void } {
+    // bande de visée dessinée par-dessus tout (pas de test de profondeur) : jamais cachée par le relief ni l'herbe
+    const band = aim ? new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ color: 0x5fd8ff, transparent: true, opacity: 0, depthWrite: false, depthTest: false, blending: AdditiveBlending })) : null;
+    if (band) {
+      band.rotation.x = -Math.PI / 2;
+      band.renderOrder = 30;
+      band.frustumCulled = false;
+      this.onGround(band, false);
+      this.scene.add(band);
+    }
+    const ball = this.glowSprite(0x4fc8ff, 1, 0.95);
+    const core = this.glowSprite(0xffffff, 1, 0.95);
+    let t = 0;
+    let acc = 0;
+    return {
+      update: (k, dt, x, z, dx, dz) => {
+        t += dt;
+        if (band) {
+          const l = len(k);
+          band.rotation.z = Math.atan2(-dz, dx);
+          band.position.set(x + (dx * l) / 2, 1, z + (dz * l) / 2);
+          band.scale.set(l, width * 2 * (0.25 + 0.75 * k), 1);
+          (band.material as MeshBasicMaterial).opacity = 0.2 + 0.3 * k * k + Math.sin(t * 30) * 0.03;
+        }
+        const p = tip();
+        ball.position.copy(p);
+        core.position.copy(p);
+        const full = k >= 0.999 ? 1 + Math.sin(t * 40) * 0.15 : 1;
+        ball.scale.setScalar((14 + 70 * k * k + Math.sin(t * 25) * 4) * full);
+        core.scale.setScalar((6 + 26 * k * k) * full);
+        // particules aspirées vers le bâton : de 40 à 140 par seconde, parties de plus en plus loin
+        acc += dt * (40 + 100 * k);
+        for (; acc >= 1; acc--) {
+          const a = rand(0, Math.PI * 2);
+          const h = rand(-0.8, 1);
+          const d = rand(50, 110 + 60 * k);
+          const sx = p.x + Math.cos(a) * d;
+          const sy = Math.max(4, p.y + h * d * 0.6);
+          const sz = p.z + Math.sin(a) * d;
+          const life = rand(0.18, 0.32);
+          const c = Math.random();
+          this.glow.emit({ x: sx, y: sy, z: sz, vx: (p.x - sx) / life, vy: (p.y - sy) / life, vz: (p.z - sz) / life, color: c < 0.4 ? 0xffffff : c < 0.75 ? 0x7fe8ff : 0x3f7cff, size: rand(8, 15), sizeEnd: 2, life, alpha: 1.3 });
+        }
+      },
+      end: () => {
+        if (band) {
+          band.geometry.dispose();
+          this.dispose(band);
+        }
+        this.dispose(ball);
+        this.dispose(core);
+      },
+    };
+  }
+
+  /**
+   * Rayon du Laser arcanique (PROVISOIRE) de `a` à `b` : trois cylindres additifs (cœur blanc, rayon cyan, halo bleu)
+   * qui jaillissent gros puis s'amincissent en `dur` s, étincelles le long du rayon, éclat au départ et à l'arrivée.
+   */
+  laserBeam(a: Vector3, b: Vector3, width: number, dur: number): void {
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    dir.normalize();
+    const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), dir);
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    const layers = [
+      { color: 0xffffff, w: 0.2, op: 0.75 },
+      { color: 0x4fd2ff, w: 0.42, op: 0.45 },
+      { color: 0x2f5cff, w: 0.75, op: 0.18 },
+    ].map((l) => {
+      const m = new Mesh(new CylinderGeometry(1, 1, 1, 18, 1, true), new MeshBasicMaterial({ color: l.color, transparent: true, opacity: l.op, depthWrite: false, blending: AdditiveBlending, side: DoubleSide }));
+      m.position.copy(mid);
+      m.quaternion.copy(q);
+      m.renderOrder = 22;
+      this.scene.add(m);
+      return { m, ...l };
+    });
+    const flareA = this.glowSprite(0xbff6ff, width * 2.5, 0.8);
+    flareA.position.copy(a);
+    const flareB = this.glowSprite(0x6fe4ff, width * 2, 0.6);
+    flareB.position.copy(b);
+    this.animate(
+      dur,
+      (k) => {
+        // jaillit en 8 % du temps, tient, puis s'amincit
+        const grow = Math.min(1, k / 0.08);
+        const fade = k < 0.45 ? 1 : 1 - (k - 0.45) / 0.55;
+        const wob = 1 + Math.sin(k * 90) * 0.08;
+        for (const l of layers) {
+          const w = width * l.w * grow * (0.25 + 0.75 * fade) * wob;
+          l.m.scale.set(w, len, w);
+          (l.m.material as MeshBasicMaterial).opacity = l.op * fade;
+        }
+        flareA.scale.setScalar(width * 2.5 * fade * wob);
+        flareB.scale.setScalar(width * 2 * fade * wob);
+        (flareA.material as SpriteMaterial).opacity = 0.8 * fade;
+        (flareB.material as SpriteMaterial).opacity = 0.6 * fade;
+        if (fade > 0.3) {
+          for (let i = 0; i < 2; i++) {
+            const t = Math.random();
+            const p = a.clone().lerp(b, t);
+            this.glow.emit({ x: p.x, y: p.y, z: p.z, vx: rand(-60, 60), vy: rand(-20, 80), vz: rand(-60, 60), color: i % 2 ? 0xffffff : 0x6fe4ff, size: rand(8, 15), sizeEnd: 0, life: rand(0.2, 0.4) });
+          }
+        }
+      },
+      () => {
+        for (const l of layers) {
+          l.m.geometry.dispose();
+          this.dispose(l.m);
+        }
+        this.dispose(flareA);
+        this.dispose(flareB);
+      },
+    );
+    for (let i = 0; i < 26; i++) {
+      const s = rand(120, 320);
+      const ang = rand(0, Math.PI * 2);
+      this.glow.emit({ x: b.x, y: b.y, z: b.z, vx: Math.cos(ang) * s, vy: rand(20, 160), vz: Math.sin(ang) * s, color: i % 2 ? 0xffffff : 0x4fc8ff, size: rand(12, 20), sizeEnd: 2, life: rand(0.3, 0.5), drag: 3 });
+    }
+    this.ring(a.x, a.z, width * 2.2, 0x6fe4ff, 300, 6);
   }
 }

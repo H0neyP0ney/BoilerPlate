@@ -14,9 +14,11 @@ import {
 import { PLAYER } from '../config';
 import { CLASSES, type ClassId } from '../data/classes';
 import { MAX_LEVEL, playerStats, xpToNext } from '../data/progression';
+import { DEF_K, type GearSlot, gearTotals } from '../data/gear';
 import { DASH, NOVA_CAST } from '../data/spells';
 import { buildBlade, buildMage, type MageModel, STAFF_FLAME } from '../render/models';
 import { angleDiff } from '../util';
+import { STEP } from './World';
 
 /** Durées (s) de l'animation de téléportation : disparition, invisible (l'éclair passe), réapparition. */
 export const BLINK = { out: 0.12, gap: 0.12, in: 0.16 } as const;
@@ -56,6 +58,16 @@ export class Player {
   maxHp = 0;
   maxMp = 0;
   atk = 0;
+  /** Or et potions de vie (son propre perso : mémorisés, voir `Game.saveBag`). */
+  gold = 0;
+  potions = 0;
+  /** Objets d'équipement dans le sac (ids de `data/gear.ts`, dans l'ordre des cases) et objets portés. */
+  items: string[] = [];
+  equip: Partial<Record<GearSlot, string>> = {};
+  /** Défense (équipement) : part des dégâts subis retirée = def / (def + DEF_K). */
+  def = 0;
+  /** Vitesse de déplacement (équipement : bottes) : 1 = normale. */
+  speedMul = 1;
   hp = 0;
   mp = 0;
   dead = false;
@@ -185,7 +197,7 @@ export class Player {
    * Rémanence : copie du mage dans sa pose actuelle, en silhouette bleue translucide (sans ombre),
    * placée en (x, y). Partage les géométries ; le matériau renvoyé pilote l'opacité.
    */
-  afterimage(x: number, y: number, color = 0x5fb8ff): { root: Object3D; mat: MeshBasicMaterial } {
+  afterimage(x: number, y: number, color = 0x5fb8ff, z = this.z): { root: Object3D; mat: MeshBasicMaterial } {
     // translucide mais opaque à lui-même (depthWrite) : une silhouette bleue uniforme, sans pièces qui se cumulent
     const mat = new MeshBasicMaterial({ color, transparent: true, opacity: 0.6, depthWrite: true });
     const root = this.model.root.clone(true);
@@ -199,7 +211,7 @@ export class Player {
       }
     });
     for (const o of drop) o.removeFromParent();
-    root.position.set(x, this.z, y);
+    root.position.set(x, z, y);
     root.visible = true;
     return { root, mat };
   }
@@ -216,6 +228,20 @@ export class Player {
     this.maxHp = Math.round(s.maxHp * c.hpMul);
     this.maxMp = Math.round(s.maxMp * c.mpMul);
     this.atk = Math.round(s.atk * c.atkMul);
+    // équipement porté : ajouté aux stats de la classe
+    const g = gearTotals(this.equip);
+    this.maxHp += g.hp;
+    this.maxMp += g.mp;
+    this.atk += g.atk;
+    this.def = g.def;
+    this.speedMul = 1 + g.speed / 100;
+    this.hp = Math.min(this.hp, this.maxHp);
+    this.mp = Math.min(this.mp, this.maxMp);
+  }
+
+  /** Part des dégâts subis retirée par la défense (0 à 1). */
+  get guard(): number {
+    return this.def / (this.def + DEF_K);
   }
 
   get xpNeeded(): number {
@@ -273,6 +299,8 @@ export class Player {
   updateJump(dt: number, floor: number): number {
     this.floor = floor;
     if (this.vz <= 0 && this.z < floor) this.z = floor; // marche montante (au plus STEP, voir World.floorAt)
+    // descente d'une pente (collines) : on reste collé au sol au lieu de tomber par petits sauts
+    if (this.vz <= 0 && this.coyote >= PLAYER.coyoteTime && this.z > floor && this.z - floor < STEP) this.z = floor;
     if (this.z <= floor && this.vz <= 0) {
       this.vz = 0;
       this.coyote = PLAYER.coyoteTime;

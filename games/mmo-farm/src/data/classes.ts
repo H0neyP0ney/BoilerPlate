@@ -7,7 +7,7 @@ export interface ClassDef {
   id: ClassId;
   name: string;
   desc: string;
-  /** Barre d'action : attaque de base (case 0) puis sorts (cases 1 à 6, touches spell1…spell6). */
+  /** Barre d'action : attaque de base (case 0) puis sorts (cases 1 à 7, touches spell1…spell7). */
   bar: SpellId[];
   /** Multiplicateurs des stats de `playerStats` (PV, mana, puissance). */
   hpMul: number;
@@ -21,8 +21,8 @@ export const CLASSES: Record<ClassId, ClassDef> = {
   mage: {
     id: 'mage',
     name: 'Mage',
-    desc: 'Ranged magic: bolts, blink, nova, vortex, mind assault, barrier, bind.',
-    bar: ['attack', 'blink', 'nova', 'frost', 'mind', 'barrier', 'root'],
+    desc: 'Ranged magic: bolts, blink, nova, vortex, mind assault, barrier, bind, laser.',
+    bar: ['attack', 'blink', 'nova', 'frost', 'mind', 'barrier', 'root', 'laser'],
     hpMul: 1,
     mpMul: 1,
     atkMul: 1,

@@ -14,7 +14,7 @@ import {
   SphereGeometry,
   Vector3,
 } from 'three';
-import { PATH_RADIUS } from '../art/ground';
+import { grassTufts, PATH_RADIUS } from '../art/ground';
 import type { World } from '../game/World';
 import { toon } from './toon';
 
@@ -26,14 +26,16 @@ import { toon } from './toon';
 export const GROUND_DETAIL = {
   /** Taille d'une répétition de la texture de détail (unités du monde). */
   tile: 64,
-  /** Force du détail : la couleur est multipliée entre 1 - force et 1 + force. */
-  strength: 0.34,
+  /** Force du détail : la couleur est multipliée entre 1 - force et 1 + force (herbe : grain peint discret). */
+  strength: 0.14,
+  /** Force du détail sur la terre (grain, cailloux, fissures). */
+  dirtStrength: 0.26,
   /** Touffes d'herbe en 3D (0 = aucune, retirées à la demande). */
   tufts: 0,
-  flowers: 1700,
+  flowers: 0,
   /** Plantes à grandes feuilles (touffes basses) et grandes fleurs sur tige, semées dans la prairie et la forêt. */
-  plants: 330,
-  tallFlowers: 190,
+  plants: 110,
+  tallFlowers: 120,
 };
 
 function detailCanvas(draw: (ctx: CanvasRenderingContext2D, S: number, rnd: () => number) => void, seed: number): CanvasTexture {
@@ -63,47 +65,38 @@ function wrapped(S: number, x: number, y: number, f: (x: number, y: number) => v
   for (const dx of [-S, 0, S]) for (const dy of [-S, 0, S]) if (Math.abs(x + dx - S / 2) < S && Math.abs(y + dy - S / 2) < S) f(x + dx, y + dy);
 }
 
-/** Herbe : grandes nappes douces, puis touffes de brins pointus clairs (bout éclairé) et sombres (pied). */
+/** Herbe : grain peint discret (petits coups de pinceau allongés clairs et sombres, quelques fins brins). */
 function grassDetail(): CanvasTexture {
   return detailCanvas((ctx, S, rnd) => {
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 1400; i++) {
       const x = rnd() * S;
       const y = rnd() * S;
-      const r = 30 + rnd() * 60;
-      const v = rnd() < 0.5 ? 110 : 148;
+      const len = 6 + rnd() * 16;
+      const v = rnd() < 0.5 ? 100 + rnd() * 15 : 145 + rnd() * 20;
+      const a = -0.35 + (rnd() - 0.5) * 0.5;
       wrapped(S, x, y, (px, py) => {
-        const g = ctx.createRadialGradient(px, py, 0, px, py, r);
-        g.addColorStop(0, `rgba(${v},${v},${v},0.5)`);
-        g.addColorStop(1, `rgba(${v},${v},${v},0)`);
-        ctx.fillStyle = g;
-        ctx.fillRect(px - r, py - r, r * 2, r * 2);
+        ctx.strokeStyle = `rgba(${v},${v},${v},0.35)`;
+        ctx.lineWidth = 2 + rnd() * 2.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(a) * len, py + Math.sin(a) * len * 0.5);
+        ctx.stroke();
       });
     }
-    for (let i = 0; i < 900; i++) {
+    for (let i = 0; i < 500; i++) {
       const x = rnd() * S;
       const y = rnd() * S;
-      const n = 3 + Math.floor(rnd() * 4);
+      const h = 4 + rnd() * 5;
+      const lean = (rnd() - 0.5) * 4;
+      const v = rnd() < 0.6 ? 160 : 100;
       wrapped(S, x, y, (px, py) => {
-        // ombre au pied de la touffe
-        ctx.fillStyle = 'rgba(60,60,60,0.35)';
+        ctx.fillStyle = `rgba(${v},${v},${v},0.5)`;
         ctx.beginPath();
-        ctx.ellipse(px, py + 1, 6, 2.5, 0, 0, Math.PI * 2);
+        ctx.moveTo(px - 0.9, py);
+        ctx.lineTo(px + lean, py - h);
+        ctx.lineTo(px + 0.9, py);
         ctx.fill();
-        for (let k = 0; k < n; k++) {
-          const ox = (k - n / 2) * 2.4 + (rnd() - 0.5) * 2;
-          const h = 7 + rnd() * 9;
-          const lean = (rnd() - 0.5) * 7;
-          const light = 175 + rnd() * 60;
-          const g = ctx.createLinearGradient(0, py, 0, py - h);
-          g.addColorStop(0, 'rgb(85,85,85)');
-          g.addColorStop(1, `rgb(${light},${light},${light})`);
-          ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.moveTo(px + ox - 1.4, py);
-          ctx.quadraticCurveTo(px + ox + lean * 0.3, py - h * 0.6, px + ox + lean, py - h);
-          ctx.quadraticCurveTo(px + ox + lean * 0.3 + 0.6, py - h * 0.5, px + ox + 1.4, py);
-          ctx.fill();
-        }
       });
     }
   }, 7);
@@ -174,7 +167,8 @@ export function applyGroundDetail(mat: MeshToonMaterial): void {
           float dd = texture2D(detailDirt, duv * 1.4).r;
           float green = diffuseColor.g - max(diffuseColor.r, diffuseColor.b);
           float d = mix(dd, gd, smoothstep(0.0, 0.07, green));
-          diffuseColor.rgb *= 1.0 + (d - 0.5) * ${(GROUND_DETAIL.strength * 2).toFixed(3)};
+          float gk = smoothstep(0.0, 0.07, green);
+          diffuseColor.rgb *= 1.0 + (d - 0.5) * mix(${(GROUND_DETAIL.dirtStrength * 2).toFixed(3)}, ${(GROUND_DETAIL.strength * 2).toFixed(3)}, gk);
         }`,
       );
   };
@@ -200,6 +194,39 @@ function tuftGeometry(): BufferGeometry {
   // normales vers le haut : les brins prennent la lumière comme le sol (pas de faces noires)
   const n = g.getAttribute('normal');
   for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0);
+  return g;
+}
+
+/**
+ * Touffe d'herbe low-poly (21 sommets) : 7 brins plats (un triangle chacun) en éventail, penchés vers l'extérieur,
+ * pied vert sombre et pointe jaune-vert (couleurs par sommet). Hauteur 1 (mise à l'échelle par instance).
+ */
+function lowTuftGeometry(): BufferGeometry {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const blades = 7;
+  for (let i = 0; i < blades; i++) {
+    const t = i / (blades - 1) - 0.5;
+    // éventail : brins répartis sur ~200°, le centre plus haut, les bords plus penchés
+    const a = t * 3.6 + (i % 2) * 0.3;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const h = 1 - Math.abs(t) * 0.45;
+    const lean = 0.18 + Math.abs(t) * 0.55;
+    const w = 0.2;
+    const bx = sa * 0.12;
+    const bz = ca * 0.12;
+    pos.push(bx - ca * w, 0, bz + sa * w, bx + ca * w, 0, bz - sa * w, sa * lean, h, ca * lean);
+    // couleurs linéaires : pied = vert du sol de la prairie (#4f9e3c, il se fond dans l'herbe peinte), pointe vert
+    // tendre ensoleillé (#a8d85a) ; les brins du bord un peu plus foncés que ceux du centre
+    const k = 1 - Math.abs(t) * 0.25;
+    col.push(0.075, 0.33, 0.045, 0.075, 0.33, 0.045, 0.39 * k, 0.69 * k, 0.1 * k);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new Float32BufferAttribute(col, 3));
+  // normales vers le haut : les brins prennent la lumière comme le sol (pas de faces noires)
+  g.setAttribute('normal', new Float32BufferAttribute(new Array(pos.length / 3).fill([0, 1, 0]).flat(), 3));
   return g;
 }
 
@@ -270,11 +297,13 @@ export function scatterGrass(scene: Scene, world: World): void {
   for (let tries = 0; n < GROUND_DETAIL.tufts && tries < GROUND_DETAIL.tufts * 4; tries++) {
     const x = rnd() * world.width;
     const y = rnd() * world.height;
+    // rien sur la plage ni dans la mer
+    if (world.shore(x, y) < 160) continue;
     if (!freeGrass(world, x, y)) continue;
     const forest = world.forestness(x, y) > 0;
     q.setFromAxisAngle(up, rnd() * Math.PI * 2);
     const s = 0.8 + rnd() * 0.7;
-    m.compose(new Vector3(x, 0, y), q, new Vector3(s, s * (0.8 + rnd() * 0.5), s));
+    m.compose(new Vector3(x, world.heightAt(x, y), y), q, new Vector3(s, s * (0.8 + rnd() * 0.5), s));
     tufts.setMatrixAt(n, m);
     col.setHSL(forest ? 0.28 + rnd() * 0.04 : 0.24 + rnd() * 0.05, forest ? 0.5 : 0.6, forest ? 0.26 + rnd() * 0.07 : 0.34 + rnd() * 0.1);
     tufts.setColorAt(n, col);
@@ -286,6 +315,33 @@ export function scatterGrass(scene: Scene, world: World): void {
   scene.add(tufts);
   }
 
+  // touffes d'herbe 3D aux places tirées par le sol peint (sans ombre peinte au pied)
+  if (grassTufts.length) {
+    const mat = toon(0xffffff, { side: 'double' });
+    mat.vertexColors = true;
+    const mesh = new InstancedMesh(lowTuftGeometry(), mat, grassTufts.length);
+    let i = 0;
+    for (const t of grassTufts) {
+      // jamais dans un obstacle (feu de camp, tonneau, tronc…)
+      // (deux points : pile au centre d'un obstacle rond, la poussée n'a pas de direction et ne détecte rien)
+      if (world.shore(t.x, t.y) < 160 || world.blocked(t.x, t.y, t.size * 0.7) || world.blocked(t.x + 1.5, t.y + 1, t.size * 0.7)) continue;
+      q.setFromAxisAngle(up, rnd() * Math.PI * 2);
+      const h = t.size * (0.75 + rnd() * 0.3);
+      const w = t.size * 0.62;
+      m.compose(new Vector3(t.x, world.heightAt(t.x, t.y), t.y), q, new Vector3(w, h, w));
+      mesh.setMatrixAt(i, m);
+      // forêt : plus sombre et moins jaune ; petite variation de ton par touffe
+      const v = 0.92 + rnd() * 0.16;
+      col.setRGB(t.forest ? 0.62 * v : v, t.forest ? 0.8 * v : v, t.forest ? 0.7 * v : v);
+      mesh.setColorAt(i, col);
+      i++;
+    }
+    mesh.count = i;
+    mesh.receiveShadow = true;
+    mesh.computeBoundingSphere();
+    scene.add(mesh);
+  }
+
   const flowerMat = toon(0xffffff, { emissive: 0x202020 });
   const flowers = new InstancedMesh(new SphereGeometry(1.6, 8, 6), flowerMat, GROUND_DETAIL.flowers);
   const petals = [0xffffff, 0xfff27a, 0xff9ec4, 0xb9a6ff, 0xffffff];
@@ -293,6 +349,8 @@ export function scatterGrass(scene: Scene, world: World): void {
   for (let tries = 0; n < GROUND_DETAIL.flowers && tries < GROUND_DETAIL.flowers * 4; tries++) {
     const x = rnd() * world.width;
     const y = rnd() * world.height;
+    // rien sur la plage ni dans la mer
+    if (world.shore(x, y) < 160) continue;
     if (world.forestness(x, y) > 0.3 || !freeGrass(world, x, y)) continue;
     // fleurs en petits bouquets
     const k = 1 + Math.floor(rnd() * 4);
@@ -300,7 +358,7 @@ export function scatterGrass(scene: Scene, world: World): void {
     for (let j = 0; j < k && n < GROUND_DETAIL.flowers; j++) {
       const fx = x + (rnd() - 0.5) * 16;
       const fy = y + (rnd() - 0.5) * 16;
-      m.compose(new Vector3(fx, 3 + rnd() * 3, fy), q.identity(), new Vector3(1, 0.55, 1).multiplyScalar(0.8 + rnd() * 0.5));
+      m.compose(new Vector3(fx, world.heightAt(fx, fy) + 3 + rnd() * 3, fy), q.identity(), new Vector3(1, 0.55, 1).multiplyScalar(0.8 + rnd() * 0.5));
       flowers.setMatrixAt(n, m);
       flowers.setColorAt(n, col.setHex(c));
       n++;
@@ -319,6 +377,8 @@ export function scatterGrass(scene: Scene, world: World): void {
   for (let tries = 0; n < GROUND_DETAIL.plants && tries < GROUND_DETAIL.plants * 6; tries++) {
     const x = rnd() * world.width;
     const y = rnd() * world.height;
+    // rien sur la plage ni dans la mer
+    if (world.shore(x, y) < 160) continue;
     const k = 1 + Math.floor(rnd() * 3);
     for (let j = 0; j < k && n < GROUND_DETAIL.plants; j++) {
       const px = x + (rnd() - 0.5) * 60;
@@ -327,7 +387,7 @@ export function scatterGrass(scene: Scene, world: World): void {
       const forest = world.forestness(px, py) > 0;
       const sc = 0.7 + rnd() * 0.9;
       q.setFromAxisAngle(up, rnd() * Math.PI * 2);
-      plants.setMatrixAt(n, m.compose(pos.set(px, 0, py), q, scl.set(sc, sc * (0.8 + rnd() * 0.5), sc)));
+      plants.setMatrixAt(n, m.compose(pos.set(px, world.heightAt(px, py), py), q, scl.set(sc, sc * (0.8 + rnd() * 0.5), sc)));
       col.setHSL(forest ? 0.4 + rnd() * 0.03 : 0.35 + rnd() * 0.04, 0.62, forest ? 0.22 + rnd() * 0.05 : 0.29 + rnd() * 0.07);
       plants.setColorAt(n, col);
       n++;
@@ -348,6 +408,8 @@ export function scatterGrass(scene: Scene, world: World): void {
   for (let tries = 0; n < GROUND_DETAIL.tallFlowers && tries < GROUND_DETAIL.tallFlowers * 6; tries++) {
     const x = rnd() * world.width;
     const y = rnd() * world.height;
+    // rien sur la plage ni dans la mer
+    if (world.shore(x, y) < 160) continue;
     if (world.forestness(x, y) > 0.3) continue;
     const k = 1 + Math.floor(rnd() * 3);
     const c = corollas[Math.floor(rnd() * corollas.length)];
@@ -357,10 +419,11 @@ export function scatterGrass(scene: Scene, world: World): void {
       if (!freeGrass(world, fx, fy)) continue;
       const h = 13 + rnd() * 11;
       q.setFromAxisAngle(up, rnd() * Math.PI * 2);
-      stems.setMatrixAt(n, m.compose(pos.set(fx, 0, fy), q, scl.set(h, h, h)));
-      blooms.setMatrixAt(n, m.compose(pos.set(fx, h, fy), q, scl.set(4.6, 1.5, 4.6)));
+      const gy = world.heightAt(fx, fy);
+      stems.setMatrixAt(n, m.compose(pos.set(fx, gy, fy), q, scl.set(h, h, h)));
+      blooms.setMatrixAt(n, m.compose(pos.set(fx, gy + h, fy), q, scl.set(4.6, 1.5, 4.6)));
       blooms.setColorAt(n, col.setHex(c));
-      hearts.setMatrixAt(n, m.compose(pos.set(fx, h + 0.9, fy), q, scl.set(1.9, 1.5, 1.9)));
+      hearts.setMatrixAt(n, m.compose(pos.set(fx, gy + h + 0.9, fy), q, scl.set(1.9, 1.5, 1.9)));
       n++;
     }
   }

@@ -4,25 +4,69 @@ export const FONT = '"Arial Rounded MT Bold", "Trebuchet MS", "Segoe UI", Arial,
 
 /** Carte : 1 unité 3D = 1 px de l'ancienne version 2D (tuiles de 32). */
 export const TILE = 32;
-export const MAP_COLS = 110;
-export const MAP_ROWS = 90;
-export const WORLD_W = TILE * MAP_COLS; // 3520
-export const WORLD_H = TILE * MAP_ROWS; // 2880
+export const MAP_COLS = 112;
+export const MAP_ROWS = 112;
+export const WORLD_W = TILE * MAP_COLS; // 3584
+export const WORLD_H = TILE * MAP_ROWS; // 3584
 
-/** Frontière prairie → forêt (x moyen, rendue irrégulière par du bruit). */
-export const FOREST_X = 1850;
+/**
+ * Carte en île : le village au centre, une prairie autour, puis une couronne de forêt jusqu'à la plage ; océan tout
+ * autour. Le rivage est un cercle déformé (`coastR`) ; le joueur peut entrer un peu dans l'eau, pas plus loin.
+ */
+export const CENTER = { x: WORLD_W / 2, y: WORLD_H / 2 };
+/** Rayon moyen de l'île (avant les vagues et les caps de `COAST`). */
+export const MAP_R = 1700;
+/**
+ * Forme du rivage : `waves` = [nombre de bosses sur le tour, amplitude, phase] (le cercle ondule), `capes` =
+ * [angle, avancée, largeur angulaire] (bouts de terre qui avancent dans la mer, angle mesuré de +x vers +y).
+ * Somme de sinus et de gaussiennes : recopiée telle quelle dans le shader de l'océan (`render/sky.ts`).
+ */
+export const COAST = {
+  waves: [
+    [3, 60, 0.7],
+    [5, 40, 2.1],
+    [8, 25, 4.0],
+  ] as [number, number, number][],
+  capes: [
+    [2.35, 330, 0.22],
+    [5.6, 260, 0.2],
+    [3.95, 190, 0.18],
+  ] as [number, number, number][],
+};
 
-/** Camp de départ (point de réapparition). */
-export const CAMP = { x: 420, y: 1440 };
+/** Distance du centre au rivage dans la direction `a` (radians, de +x vers +y). */
+export function coastR(a: number): number {
+  let r = MAP_R;
+  for (const [n, amp, ph] of COAST.waves) r += amp * Math.sin(n * a + ph);
+  for (const [ca, amp, w] of COAST.capes) {
+    // écart d'angle ramené à [-π, π]
+    const d = Math.atan2(Math.sin(a - ca), Math.cos(a - ca));
+    r += amp * Math.exp(-((d / w) ** 2));
+  }
+  return r;
+}
 
-/** Chemin de terre qui relie le camp au fond de la forêt. */
+/**
+ * Mer autour de l'île : surface de l'eau (sous le niveau 0 de l'île), fond, plage. `beach` : distance au rivage où
+ * le sol commence à descendre (pente `slope`) : l'eau arrive vers `beach - (0 - surface) / slope` ≈ 57 unités du
+ * rivage ; `reach` : le centre du perso s'arrête à `reach` unités au-delà du rivage (eau jusqu'aux mollets).
+ */
+export const SEA = { surface: -4, floor: -60, beach: 90, slope: 0.12, reach: 10 } as const;
+/** Rayon moyen de la frontière prairie → forêt (rendue irrégulière par du bruit). */
+export const FOREST_R = 1080;
+
+/** Camp de départ (point de réapparition) : au centre du village. */
+export const CAMP = { x: CENTER.x, y: CENTER.y };
+
+/** Chemin de terre qui traverse la carte d'ouest en est en passant par le village, jusqu'au cœur de la forêt. */
 export const PATH: [number, number][] = [
-  [CAMP.x, CAMP.y],
-  [900, 1500],
-  [1400, 1350],
-  [1900, 1500],
-  [2500, 1430],
-  [3150, 1500],
+  [CENTER.x - 1560, CENTER.y + 30],
+  [CENTER.x - 1100, CENTER.y - 70],
+  [CENTER.x - 560, CENTER.y + 60],
+  [CENTER.x, CENTER.y],
+  [CENTER.x + 520, CENTER.y + 70],
+  [CENTER.x + 1000, CENTER.y - 60],
+  [CENTER.x + 1520, CENTER.y + 20],
 ];
 
 export const PLAYER = {

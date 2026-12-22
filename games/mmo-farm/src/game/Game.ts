@@ -1,22 +1,26 @@
-import { type Group, Mesh, MeshBasicMaterial, RingGeometry, type Sprite, Vector3 } from 'three';
+import { Box3, type Group, Mesh, MeshBasicMaterial, type Object3D, RingGeometry, type Sprite, Vector3 } from 'three';
 import { CAMP, CHEATS, COLORS, PLAYER } from '../config';
 import { CLASS_IDS, CLASSES, type ClassId } from '../data/classes';
 import { AGGRESSIVE_SHARE, MOBS } from '../data/mobs';
+import { BAG_SLOTS, GEAR, GEAR_SLOTS, type GearSlot, KIND_SLOTS, RARITY } from '../data/gear';
+import { START_POTIONS } from '../data/loot';
 import { xpForKill } from '../data/progression';
 import { SPAWNS } from '../data/spawns';
 import type { ActiveBuff } from '../data/buffs';
-import { BARRIER, BLINK_HASTE, DASH, NOVA_CAST, SPELLS, type SpellDef, type SpellId, WHIRL } from '../data/spells';
+import { BARRIER, BLINK_HASTE, DASH, ITEM_BAR, LASER, laserRange, NOVA_CAST, SPELLS, type SpellDef, type SpellId, WHIRL } from '../data/spells';
 import { Net } from '../net/Net';
 import { type CastMsg, type MobRow, type NetMsg, PARTY_XP_RANGE, type PlayerState, PROTOCOL, SEND_RATE } from '../net/protocol';
 import { Fx } from '../render/Fx';
 import { Stage } from '../render/Stage';
 import { Hud } from '../ui/Hud';
 import { rand } from '../util';
-import { actionOf, SLOT_ACTIONS } from './bindings';
+import { actionOf, ITEM_ACTIONS, SLOT_ACTIONS } from './bindings';
 import { Keys } from './Keys';
+import { type Drop, Loot } from './Loot';
+import { Pet } from './Pet';
 import { Mob, type MobHost } from './Mob';
 import { BLINK, Player, SWING_HIT } from './Player';
-import { World, type Zone } from './World';
+import { WATER, World, type Zone } from './World';
 
 interface Bolt {
   core: Sprite;
@@ -67,7 +71,7 @@ interface FrostZone {
 /** Multiplicateur de la zone de sélection d'un mob au clic / survol (par rapport à sa hitbox). */
 const PICK_MUL = 2;
 /** Smartcast : un sort ciblé lancé au clavier prend le mob le plus proche du curseur, à cette distance au plus (au sol, unités du monde). */
-const SMARTCAST_RADIUS = 100;
+const SMARTCAST_RADIUS = 75;
 /** Après une téléportation : suivi ralenti pendant `time` s, la caméra glisse au lieu de sauter. */
 /**
  * Vortex arcanique (sort `frost`) : couleurs, disques à spirale (taille relative, vitesse de rotation en rad/s, négatif =
@@ -85,6 +89,8 @@ const VORTEX = {
   swirlParticles: 70,
   riseParticles: 22,
 } as const;
+/** Distance à laquelle le perso ramasse un objet qu'il a cliqué. */
+const PICKUP_REACH = 22;
 const BLINK_CAMERA = { follow: 0.2, time: 1.2 } as const;
 
 /** Gerbe de projectiles du R : nombre, étalement des départs (s), durée du vol (s), écart des arcs. */
@@ -92,8 +98,41 @@ const MIND_VOLLEY = { count: 14, spread: 0.14, fly: 0.22, bend: 45 };
 
 /** Nom du joueur, mémorisé dans le navigateur. */
 const NAME_KEY = 'mmo-farm:name';
-/** Classe choisie, mémorisée dans le navigateur (absente : écran de choix au premier lancement). */
+/** Or et potions de son perso, mémorisés d'une session à l'autre. */
+const BAG_KEY = 'mmo-farm:bag';
+
+interface Bag {
+  gold: number;
+  potions: number;
+  items: string[];
+  equip: Partial<Record<GearSlot, string>>;
+}
+
+function storedBag(): Bag {
+  const bag: Bag = { gold: 0, potions: START_POTIONS, items: [], equip: {} };
+  try {
+    const b = JSON.parse(localStorage.getItem(BAG_KEY) ?? 'null') as Partial<Record<keyof Bag, unknown>> | null;
+    if (!b) return bag;
+    if (typeof b.gold === 'number') bag.gold = Math.max(0, Math.floor(b.gold));
+    if (typeof b.potions === 'number') bag.potions = Math.max(0, Math.floor(b.potions));
+    // objets inconnus (version plus récente, sauvegarde abîmée) ignorés
+    if (Array.isArray(b.items)) bag.items = b.items.filter((id): id is string => typeof id === 'string' && !!GEAR[id]).slice(0, BAG_SLOTS);
+    if (b.equip && typeof b.equip === 'object') {
+      const eq = b.equip as Record<string, unknown>;
+      for (const slot of GEAR_SLOTS) {
+        const id = eq[slot];
+        if (typeof id === 'string' && GEAR[id] && KIND_SLOTS[GEAR[id].kind].includes(slot)) bag.equip[slot] = id;
+      }
+    }
+  } catch {
+    // stockage indisponible : sac de départ
+  }
+  return bag;
+}
+/** Classe choisie dans le menu, mémorisée dans le navigateur (absente : mage). */
 const CLASS_KEY = 'mmo-farm:class';
+/** Ordre de la barre de sorts choisi par le joueur, par classe (`<préfixe><classe>`). */
+const BAR_KEY = 'mmo-farm:bar:';
 
 function storedClass(): ClassId | null {
   try {
@@ -106,6 +145,14 @@ function storedClass(): ClassId | null {
 
 /** Un autre joueur sans nouvelles depuis ce délai (s) disparaît (son départ n'a pas été signalé). */
 const REMOTE_TIMEOUT = 8;
+
+/** Assaut mental : délai (s) entre le lancement et le moment où l'onde touche les mobs (dégâts, réaction). */
+const MIND_HIT_DELAY = 0.1;
+/**
+ * Assaut mental : les mobs touchés sont attirés vers le centre de l'onde, de cette part de leur distance au centre
+ * (recul de `Mob.knock`, qui freine en exp(−7 t) : vitesse de départ = 7 × distance × part).
+ */
+const MIND_PULL = 0.45;
 
 function storedName(): string {
   try {
@@ -125,6 +172,12 @@ export class Game implements MobHost {
   readonly world = new World();
   readonly player: Player;
   readonly mobs: Mob[] = [];
+  /** Butin au sol (personnel) et renard familier qui le ramasse ; renards des autres joueurs (ils ne font que suivre). */
+  private readonly loot: Loot;
+  /** Objet au sol cliqué : le perso marche jusqu'à lui pour le ramasser. */
+  private lootTarget: Drop | null = null;
+  private readonly pet: Pet;
+  private readonly remotePets = new Map<string, Pet>();
   readonly hud: Hud;
   readonly net = new Net();
   /** Persos des autres joueurs du groupe, par id réseau. */
@@ -170,8 +223,30 @@ export class Game implements MobHost {
   private stuckT = 0;
   /** Temps restant de la pause de lancement de sort (PLAYER.castPause). */
   private castLockT = 0;
+  /** Touche qui vient de lancer le sort en cours de `castSpell` (null : clic sur la barre). */
+  private castKey: string | null = null;
+  /**
+   * Charge du Laser arcanique en cours (son propre perso) : temps écoulé, touche à garder enfoncée (null : lancé d'un
+   * clic, la charge va au bout toute seule), direction visée, effet.
+   */
+  private laserHold: { t: number; key: string | null; dx: number; dy: number; fx: ReturnType<Fx['laserCharge']> } | null = null;
+  /** Charges de laser des autres joueurs (effet seul, jusqu'à leur tir ou leur annulation). */
+  private readonly remoteCharges = new Map<Player, { t: number; fx: ReturnType<Fx['laserCharge']> }>();
+  /** Recul de son propre perso (tir du laser), freiné comme celui d'un mob. */
+  private recoilX = 0;
+  private recoilY = 0;
   /** Étincelles de la flamme du bâton à émettre (accumulateur). */
   private flameAcc = 0;
+  /**
+   * Le perso va de lui-même vers la cible de l'auto-attaque : oui après un clic sur un mob (ou la touche d'attaque),
+   * non dès que le joueur se déplace lui-même (ZQSD, clic au sol) ; la cible reste prise et l'auto-attaque repart si
+   * elle revient à portée.
+   */
+  private chase = true;
+  /** Direction gardée pendant un saut (élan), voir `step`. */
+  private readonly airDrift = { x: 0, y: 0 };
+  /** Éclaboussures en marchant dans l'eau : compteur par perso, dernière position vue (persos du groupe). */
+  private wadeAcc = new Map<Player, { acc: number; x: number; y: number }>();
   private cameraT = 0;
   private markT = 0;
   private pointer = { x: 0, y: 0, over: false };
@@ -186,22 +261,36 @@ export class Game implements MobHost {
     this.stage = new Stage(parent);
     this.stage.buildWorld(this.world);
     this.fx = new Fx(this.stage.scene);
+    // collines : effets au sol et slimes posés sur le terrain
+    // effets posés au sol : sur la surface de l'eau dans l'étang
+    this.fx.ground = (x, z) => this.world.surfaceAt(x, z);
+    Mob.ground = (x, y) => this.world.heightAt(x, y);
     const cls = storedClass();
     this.player = new Player(this.stage.scene, CAMP.x + 40, CAMP.y, 'local', storedName(), false, cls ?? 'mage');
     this.players = [this.player];
+    Object.assign(this.player, storedBag());
+    // équipement porté : stats recalculées, perso plein de vie
+    this.player.recompute();
+    this.player.hp = this.player.maxHp;
+    this.player.mp = this.player.maxMp;
+    this.loot = new Loot(this.stage.scene, this.world);
+    // sac plein : le renard laisse l'équipement au sol
+    this.loot.accept = (d) => this.bagFree() > 0 || d.kind === 'gold' || (d.kind === 'potion' && this.player.potions > 0);
+    this.pet = new Pet(this.stage.scene, this.player, this.world, this.loot, (d) => this.pickLoot(d));
     // mobs créés dans le même ordre chez tous les joueurs : mêmes ids partout
     // un mob sur 1 / AGGRESSIVE_SHARE de chaque espèce est agressif (compteur par espèce : même tirage chez tous)
-    const every = Math.round(1 / AGGRESSIVE_SHARE);
     const seen: Record<string, number> = {};
     for (const group of SPAWNS) {
+      const def = MOBS[group.species];
+      const every = Math.round(1 / (def.aggressiveShare ?? AGGRESSIVE_SHARE));
       for (let i = 0; i < group.count; i++) {
         const n = (seen[group.species] = (seen[group.species] ?? 0) + 1);
-        this.mobs.push(new Mob(this.stage.scene, MOBS[group.species], group, n % every === 2 % every));
+        this.mobs.push(new Mob(this.stage.scene, def, group, n % every === 2 % every));
       }
     }
     for (const m of this.mobs) this.mobById.set(m.id, m);
+    // pas d'écran de choix au premier lancement : mage par défaut, le Blade se choisit dans le menu
     this.hud = new Hud(this);
-    if (!cls) this.hud.toggleClasses(true, true);
     this.setupNet();
 
     const ring = (inner: number, color: number, opacity: number): Mesh => {
@@ -269,25 +358,23 @@ export class Game implements MobHost {
 
   private readonly onKey = (key: string): void => {
     if (key === 'escape') {
-      if (this.aiming) this.aiming = null;
+      if (this.hud.invOpen) this.hud.toggleInventory(false);
+      else if (this.aiming) this.aiming = null;
       else if (this.pendingCast) this.pendingCast = null;
       else this.selectTarget(null);
       return;
     }
     const action = actionOf(key);
     if (action === 'help') return this.hud.toggleHelp();
+    if (action === 'inventory') return this.hud.toggleInventory();
     if (action === 'keys') {
       this.keys.clear();
       return this.hud.toggleKeys();
     }
-    if (action === 'jump') {
-      if (this.player.jump()) {
-        this.fx.burst(this.player.x, 4 + this.player.z, this.player.y, 0xe8d8b0, 8, 70, 300, 0.6);
-        this.net.broadcast({ t: 'j' });
-      }
-      return;
-    }
+    if (action === 'jump') return this.jump();
     if (action === 'target') return this.cycleTarget();
+    const item = action ? ITEM_ACTIONS.indexOf(action) : -1;
+    if (item >= 0) return this.castSpell(ITEM_BAR[item]);
     const slot = action ? SLOT_ACTIONS.indexOf(action) : -1;
     const id = slot >= 0 ? this.bar[slot] : undefined;
     if (!id) return;
@@ -298,7 +385,9 @@ export class Game implements MobHost {
       if (m) this.selectTarget(m);
       else return this.showSmartcastMiss();
     }
+    this.castKey = key;
     this.castSpell(id);
+    this.castKey = null;
   };
 
   /**
@@ -355,14 +444,49 @@ export class Game implements MobHost {
     return best;
   }
 
-  /** Barre d'action de sa classe (attaque de base puis sorts). */
+  /** Ordres de barre réorganisés par le joueur (lus une fois par classe). */
+  private readonly barOrder = new Map<ClassId, SpellId[]>();
+
+  /**
+   * Barre d'action de sa classe, dans l'ordre choisi par le joueur (glisser une case sur une autre les échange :
+   * `swapSlots`) ; par défaut celui de la classe. Les touches suivent les cases, pas les sorts.
+   */
   get bar(): SpellId[] {
-    return CLASSES[this.player.cls].bar;
+    const cls = this.player.cls;
+    let order = this.barOrder.get(cls);
+    if (!order) {
+      const def = CLASSES[cls].bar;
+      order = def;
+      try {
+        const saved = JSON.parse(localStorage.getItem(BAR_KEY + cls) ?? 'null') as unknown;
+        // gardé seulement si c'est bien un réarrangement des sorts de la classe (une mise à jour peut en changer)
+        if (Array.isArray(saved) && saved.length === def.length && def.every((id) => saved.includes(id))) order = saved as SpellId[];
+      } catch {
+        // stockage indisponible ou abîmé : ordre par défaut
+      }
+      this.barOrder.set(cls, order);
+    }
+    return order;
   }
 
-  /** Attaque de base de sa classe. */
+  /** Échange deux cases de la barre de sorts (indices dans `bar`) ; mémorisé par classe. */
+  swapSlots(a: number, b: number): void {
+    const bar = [...this.bar];
+    if (a === b || !bar[a] || !bar[b]) return;
+    [bar[a], bar[b]] = [bar[b], bar[a]];
+    const cls = this.player.cls;
+    this.barOrder.set(cls, bar);
+    try {
+      localStorage.setItem(BAR_KEY + cls, JSON.stringify(bar));
+    } catch {
+      // stockage indisponible
+    }
+    this.hud.rebuildBar();
+  }
+
+  /** Attaque de base de sa classe (la première de sa barre par défaut, où qu'elle soit rangée). */
   private get attackSpell(): SpellDef {
-    return SPELLS[this.bar[0]];
+    return SPELLS[CLASSES[this.player.cls].bar[0]];
   }
 
   /** Portée d'un sort sur un mob : jusqu'au bord du mob (compte pour la mêlée). */
@@ -393,9 +517,31 @@ export class Game implements MobHost {
     return p ? { x: p.x, y: p.z } : null;
   }
 
+  /** Saut du perso (touche de saut, ou clics gauche + droit enfoncés ensemble). */
+  private jump(): void {
+    if (this.player.jump()) {
+      this.fx.burst(this.player.x, 4 + this.player.z, this.player.y, 0xe8d8b0, 8, 70, 300, 0.6);
+      this.net.broadcast({ t: 'j' });
+    }
+  }
+
+  /** Clics gauche et droit enfoncés ensemble (le saut ne part qu'au moment où les deux le deviennent). */
+  private bothButtons = false;
+
+  /**
+   * Saut aux deux clics : le navigateur n'envoie `pointerdown` que pour le premier bouton d'un même pointeur, le second
+   * arrive dans un `pointermove` (champ `buttons`) : on surveille donc `buttons` partout.
+   */
+  private watchBothButtons(buttons: number): void {
+    const both = (buttons & 3) === 3;
+    if (both && !this.bothButtons) this.jump();
+    this.bothButtons = both;
+  }
+
   private readonly onPointerDown = (e: PointerEvent): void => {
     this.pointer.x = e.clientX;
     this.pointer.y = e.clientY;
+    this.watchBothButtons(e.buttons);
     if (e.button === 2) {
       // clic droit : annule la visée, sinon tourne la caméra tant qu'il est maintenu
       if (this.aiming) this.aiming = null;
@@ -411,6 +557,14 @@ export class Game implements MobHost {
       return;
     }
     const mob = this.pickMob(e.clientX, e.clientY);
+    const drop = mob ? null : this.pickDrop(e.clientX, e.clientY);
+    if (drop && !this.player.dead) {
+      // clic sur un objet au sol : le perso va le ramasser lui-même (le renard ne le vise plus)
+      this.moveTo(drop.x, drop.y);
+      drop.claimed = true;
+      this.lootTarget = drop;
+      return;
+    }
     if (!mob) {
       // clic gauche au sol : marcher jusque-là (maintenu : suit le curseur)
       if (p && !this.player.dead) {
@@ -419,10 +573,11 @@ export class Game implements MobHost {
       }
       return;
     }
-    if (mob === this.target) {
-      this.attacking = true;
-      this.moveTarget = null;
-    } else this.selectTarget(mob);
+    // un seul clic sur un mob : on le cible ET on lance l'auto-attaque
+    if (mob !== this.target) this.selectTarget(mob);
+    this.attacking = true;
+    this.chase = true;
+    this.moveTarget = null;
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
@@ -430,6 +585,9 @@ export class Game implements MobHost {
     const dy = e.clientY - this.pointer.y;
     this.pointer.x = e.clientX;
     this.pointer.y = e.clientY;
+    this.watchBothButtons(e.buttons);
+    // un bouton relâché hors de la fenêtre : pas de pointerup, on se recale sur `buttons`
+    if (this.rotating && !(e.buttons & 2)) this.rotating = false;
     if (this.rotating) this.stage.rotate(dx, dy);
     if (this.moveHeld && e.buttons & 1) {
       const p = this.groundUnderPointer();
@@ -438,17 +596,70 @@ export class Game implements MobHost {
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
+    this.watchBothButtons(e.buttons);
     if (e.button === 2) this.rotating = false;
     if (e.button === 0) this.moveHeld = false;
   };
 
-  /** Clic au sol : destination + petit repère. L'auto-attaque et le sort en attente sont annulés. */
+  /**
+   * Clic au sol : destination + petit repère. Le sort en attente est annulé, mais PAS l'auto-attaque (comme avec
+   * ZQSD) : on tire en marchant si la cible est à portée, puis on la reprend en chasse une fois arrivé.
+   */
   private moveTo(x: number, y: number): void {
+    this.dropLootTarget();
+    // le joueur reprend la main sur ses déplacements : plus de poursuite automatique de la cible
+    this.chase = false;
     this.moveTarget = { x, y };
     this.stuckT = 0;
-    this.attacking = false;
     this.pendingCast = null;
     this.fx.moveMarker(x, y);
+  }
+
+  /** Objet au sol sous un point de l'écran (posé, que le sac peut prendre) : rayon de la caméra contre l'objet ou son pied. */
+  private pickDrop(sx: number, sy: number): Drop | null {
+    const ray = this.stage.setRay(sx, sy).ray;
+    const ground = this.stage.groundAt(sx, sy);
+    const pos = new Vector3();
+    let best: Drop | null = null;
+    let bestK = Infinity;
+    for (const d of this.loot.drops) {
+      if (!d.rest || d.taken > 0 || !this.loot.accept(d)) continue;
+      const r = (d.kind === 'gear' ? 20 : 15) * PICK_MUL;
+      const dBody = ray.distanceToPoint(pos.set(d.x, d.z + 8, d.y));
+      const dGround = ground ? Math.hypot(ground.x - d.x, ground.z - d.y) + 4 : Infinity;
+      const k = Math.min(dBody, dGround) / r;
+      if (k < 1 && k < bestK) {
+        best = d;
+        bestK = k;
+      }
+    }
+    return best;
+  }
+
+  /** Abandonne l'objet qu'on allait ramasser (le renard peut de nouveau le prendre). */
+  private dropLootTarget(): void {
+    if (this.lootTarget && this.lootTarget.taken === 0) this.lootTarget.claimed = false;
+    this.lootTarget = null;
+  }
+
+  /** Objet cliqué : ramassé dès que le perso l'atteint ; abandonné si on part ailleurs (ZQSD, bloqué, autre ordre). */
+  private updateLootTarget(): void {
+    const d = this.lootTarget;
+    if (!d) return;
+    const pl = this.player;
+    if (!this.loot.drops.includes(d) || d.taken > 0 || pl.dead) {
+      this.lootTarget = null;
+      return;
+    }
+    if (Math.hypot(d.x - pl.x, d.y - pl.y) < PICKUP_REACH) {
+      const hand = (): { x: number; y: number; z: number } => ({ x: pl.x, y: pl.y, z: pl.z + 30 });
+      this.loot.take(d, hand);
+      this.pickLoot(d, hand());
+      this.lootTarget = null;
+      this.moveTarget = null;
+      return;
+    }
+    if (!this.moveTarget || this.moveTarget.x !== d.x || this.moveTarget.y !== d.y) this.dropLootTarget();
   }
 
   /** Mob sous un point de l'écran : rayon de la caméra contre une sphère autour du corps (ou l'ombre au sol). */
@@ -491,7 +702,7 @@ export class Game implements MobHost {
 
   /** Clic sur une case de la barre d'action. */
   useSlot(id: SpellId): void {
-    if (SPELLS[id].aim === 'cursor') this.aiming = this.aiming === id ? null : id;
+    if (SPELLS[id].aim === 'cursor' && id !== 'laser') this.aiming = this.aiming === id ? null : id;
     else this.castSpell(id);
   }
 
@@ -505,12 +716,27 @@ export class Game implements MobHost {
       if (!this.target) this.cycleTarget();
       if (this.target) {
         this.attacking = true;
+        this.chase = true;
         this.moveTarget = null;
       } else this.hud.message('No target');
       return;
     }
     if (this.cooldowns[id] > 0) return this.hud.message('Not ready yet');
+    if (spell.item) {
+      // objet : effet immédiat sur soi, sans pose ni arrêt du déplacement ou de l'auto-attaque
+      if (id === 'potion' && pl.potions <= 0) return this.hud.message('No potions left');
+      if (spell.heal && pl.hp >= pl.maxHp) return this.hud.message('HP already full');
+      this.cooldowns[id] = spell.cooldown;
+      if (id === 'potion') {
+        pl.potions--;
+        this.saveBag();
+      }
+      this.drinkPotion(pl, true);
+      return;
+    }
     if (!CHEATS.infiniteMana && pl.mp < spell.mana) return this.hud.message('Not enough mana');
+    // sort à charge : mana et recharge au tir, au bout de la charge (voir updateLaserHold)
+    if (id === 'laser') return this.startLaserHold();
 
     let point = { x: pl.x, y: pl.y };
     if (spell.aim === 'cursor') {
@@ -548,6 +774,93 @@ export class Game implements MobHost {
     else if (id === 'barrier') this.barrier(pl.x, pl.y, true);
     else if (id === 'mind' && this.target) this.mindBlast(pl, this.target, true);
     else if (id === 'root' && this.target) this.bind(pl, this.target, true);
+  }
+
+  /**
+   * Potion de vie : soigne le lanceur de `SPELLS.potion.heal` PV (son propre perso seulement ; un autre joueur ne voit que
+   * l'effet) ; colonne de bulles rouges et étincelles vertes qui montent, anneau vert au sol, chiffre de soin vert.
+   */
+  private drinkPotion(pl: Player, local: boolean): void {
+    const heal = SPELLS.potion.heal ?? 0;
+    if (local) {
+      const before = pl.hp;
+      pl.hp = Math.min(pl.maxHp, pl.hp + heal);
+      this.hud.number(pl.model.root.position.clone().setY(pl.z + 90), `+${Math.round(pl.hp - before)}`, 'heal');
+      this.net.broadcast({ t: 'c', s: 'potion' });
+    }
+    this.fx.potionHeal(() => pl.model.root.position.clone().setY(pl.z));
+  }
+
+  /** Le renard rapporte un objet : or ou potion ajoutés au sac, chiffre doré au-dessus du renard, étincelles. */
+  private pickLoot(d: Drop, at?: { x: number; y: number; z: number }): void {
+    const pl = this.player;
+    const m = at ?? this.pet.mouth();
+    if (d.kind === 'gold') {
+      pl.gold += d.amount;
+      this.hud.number(new Vector3(m.x, m.z + 24, m.y), `+${d.amount} gold`, 'gold');
+      this.fx.burst(m.x, m.z, m.y, 0xffd34f, 8, 90, 300, 0.55);
+    } else if (d.kind === 'gear' && d.item) {
+      // objet d'équipement : dans le sac, son nom dans la couleur de sa rareté
+      const g = GEAR[d.item];
+      pl.items.push(d.item);
+      this.hud.number(new Vector3(m.x, m.z + 24, m.y), g.name, RARITY[g.rarity].color as `#${string}`);
+      this.fx.burst(m.x, m.z, m.y, RARITY[g.rarity].hex, 12, 110, 380, 0.6);
+    } else {
+      pl.potions++;
+      this.hud.number(new Vector3(m.x, m.z + 24, m.y), '+1 Potion', 'heal');
+      this.fx.burst(m.x, m.z, m.y, 0xff5a6a, 8, 90, 300, 0.55);
+    }
+    this.hud.bagChanged(d.kind);
+    this.saveBag();
+  }
+
+  private saveBag(): void {
+    try {
+      const pl = this.player;
+      localStorage.setItem(BAG_KEY, JSON.stringify({ gold: pl.gold, potions: pl.potions, items: pl.items, equip: pl.equip }));
+    } catch {
+      // stockage indisponible : le sac vit le temps de la session
+    }
+  }
+
+  /** Cases libres du sac (la pile de potions occupe une case). */
+  bagFree(): number {
+    const pl = this.player;
+    return BAG_SLOTS - pl.items.length - (pl.potions > 0 ? 1 : 0);
+  }
+
+  /** Porte l'objet `i` du sac ; l'objet déjà porté à cet emplacement prend sa place dans le sac. */
+  equipFromBag(i: number): void {
+    const pl = this.player;
+    const id = pl.items[i];
+    const g = id ? GEAR[id] : undefined;
+    if (!g || pl.dead) return;
+    const slots = KIND_SLOTS[g.kind];
+    // bagues : d'abord un emplacement libre
+    const slot = slots.find((s) => !pl.equip[s]) ?? slots[0];
+    const old = pl.equip[slot];
+    pl.equip[slot] = id;
+    if (old) pl.items[i] = old;
+    else pl.items.splice(i, 1);
+    this.gearChanged(g.rarity === 'normal' ? 0xdfe8ff : RARITY[g.rarity].hex);
+  }
+
+  /** Retire l'objet porté à `slot` (dans le sac, s'il reste une case). */
+  unequip(slot: GearSlot): void {
+    const pl = this.player;
+    const id = pl.equip[slot];
+    if (!id) return;
+    if (this.bagFree() <= 0) return this.hud.message('Inventory full');
+    delete pl.equip[slot];
+    pl.items.push(id);
+    this.gearChanged(0x9fb2dc);
+  }
+
+  private gearChanged(color: number): void {
+    const pl = this.player;
+    pl.recompute();
+    this.saveBag();
+    this.fx.burst(pl.x, 40 + pl.z, pl.y, color, 10, 80, 320, 0.6);
   }
 
   private clampToRange(p: { x: number; y: number }, range: number): { x: number; y: number } {
@@ -593,19 +906,27 @@ export class Game implements MobHost {
   private blinkFx(pl: Player, from: { x: number; y: number }, dest: { x: number; y: number }): void {
     // rémanences bleues : une reste au départ puis explose, une apparaît à l'arrivée avant le mage
     pl.model.root.updateMatrixWorld(true);
-    this.afterimage(pl, from.x, from.y, 0, 0.42);
+    // hauteur des deux silhouettes (sol sous chacune, relief compris) et milieu du corps, mesuré sur le modèle :
+    // l'éclair part du centre de la silhouette de départ et arrive au centre de celle d'arrivée
+    const fromZ = pl.z;
+    const destZ = this.world.floorAt(dest.x, dest.y, pl.z + 40, 4);
+    const ghost = this.afterimage(pl, from.x, from.y, fromZ, 0, 0.42);
+    ghost.updateMatrixWorld(true);
+    const box = new Box3().setFromObject(ghost);
+    const mid = Number.isFinite(box.min.y) ? (box.min.y + box.max.y) / 2 - fromZ : 34;
     pl.x = pl.netX = dest.x;
     pl.y = pl.netY = dest.y;
     pl.startBlink(from.x, from.y);
     pl.hasteT = BLINK_HASTE.time;
-    this.afterimage(pl, dest.x, dest.y, BLINK.out, BLINK.gap + 0.04);
+    this.afterimage(pl, dest.x, dest.y, destZ, BLINK.out, BLINK.gap + 0.04);
     this.fx.burst(from.x, 34, from.y, 0x6ec8ff, 18, 120, 350, 0.8);
     // fumée de dessin animé là où le perso disparaît (boules unies blanches et bleu clair, sans texture)
     this.fx.toonSmoke(from.x, 34 + pl.z, from.y);
+    // à l'apparition de la silhouette d'arrivée : les deux sont alors à l'écran, l'éclair les relie
     setTimeout(() => {
-      this.fx.lightning(new Vector3(from.x, 36, from.y), new Vector3(dest.x, 36, dest.y), 320);
+      this.fx.lightning(new Vector3(from.x, fromZ + mid, from.y), new Vector3(dest.x, destZ + mid, dest.y), 300, true);
       this.fx.ring(from.x, from.y, 34, 0x6ec8ff, 250, 4);
-    }, BLINK.out * 600);
+    }, BLINK.out * 1000);
     setTimeout(() => {
       this.fx.burst(dest.x, 34, dest.y, 0x9fdcff, 22, 160, 400, 0.9);
       this.fx.ring(dest.x, dest.y, 44, 0x6ec8ff, 300, 4);
@@ -699,6 +1020,7 @@ export class Game implements MobHost {
     this.moveTarget = null;
     this.pendingCast = null;
     this.attacking = true;
+    this.chase = true;
     this.dashFx(pl, from, dest, target, this.spellDamage(SPELLS.dash.dmgMul));
     this.stage.followMul = BLINK_CAMERA.follow;
     this.cameraT = 0.6;
@@ -837,8 +1159,8 @@ export class Game implements MobHost {
    * Rémanence du mage en (x, y) : apparaît après `delay` s (fondu d'entrée), reste `life` s en enflant un peu,
    * puis éclate en particules bleues sur toute sa hauteur.
    */
-  private afterimage(pl: Player, x: number, y: number, delay: number, life: number): void {
-    const { root, mat } = pl.afterimage(x, y);
+  private afterimage(pl: Player, x: number, y: number, z: number, delay: number, life: number): Object3D {
+    const { root, mat } = pl.afterimage(x, y, undefined, z);
     root.visible = false;
     this.stage.scene.add(root);
     const fadeIn = delay > 0 ? 0.08 : 0;
@@ -856,13 +1178,13 @@ export class Game implements MobHost {
       () => {
         root.removeFromParent();
         mat.dispose();
-        for (const h of [8, 22, 38, 54]) this.fx.burst(x, h, y, h > 40 ? 0xbfe8ff : 0x5fb8ff, 14, 150, 520, 0.85);
+        for (const h of [8, 22, 38, 54]) this.fx.burst(x, z + h, y, h > 40 ? 0xbfe8ff : 0x5fb8ff, 14, 150, 520, 0.85);
         this.fx.ring(x, y, 30, 0x6ec8ff, 280, 3);
       },
     );
+    return root;
   }
 
-  /** Assaut mental d'un perso sur une cible ; `local` : son propre perso (secousse, dégâts). */
   /**
    * Entrave : la cible ne peut plus se déplacer pendant `SPELLS.root.duration` s. L'entrave est posée par celui qui
    * fait vivre les mobs (le chef la pose quand il reçoit le sort d'un autre joueur) ; l'effet se joue chez tous.
@@ -883,6 +1205,110 @@ export class Game implements MobHost {
     this.damageMob(target, this.spellDamage(spell.dmgMul), 0, false);
   }
 
+  /** Direction (normée) du perso vers le curseur ; curseur absent ou sur le perso : droit devant lui. */
+  private aimDir(pl: Player): { dx: number; dy: number } {
+    const g = this.pointer.over ? this.groundUnderPointer() : null;
+    const d = g ? Math.hypot(g.x - pl.x, g.y - pl.y) : 0;
+    if (!g || d < 2) return { dx: Math.sin(pl.facingAngle), dy: Math.cos(pl.facingAngle) };
+    return { dx: (g.x - pl.x) / d, dy: (g.y - pl.y) / d };
+  }
+
+  /** Début de la charge du Laser arcanique (son propre perso) ; déjà en charge : rien. */
+  private startLaserHold(): void {
+    if (this.laserHold) return;
+    const pl = this.player;
+    const { dx, dy } = this.aimDir(pl);
+    this.moveTarget = null;
+    this.attacking = false;
+    this.pendingCast = null;
+    this.laserHold = { t: 0, key: this.castKey, dx, dy, fx: this.fx.laserCharge(SPELLS.laser.radius, laserRange, true, () => pl.staffTip()) };
+    pl.castPose();
+    this.net.broadcast({ t: 'c', s: 'laser' });
+  }
+
+  /**
+   * Charge du laser, à chaque image : le perso reste sur place et tourne vers le curseur ; touche lâchée avant la fin
+   * (ou mort) : charge perdue ; au bout de `LASER.charge` s : tir (mana, recharge, recul vers l'arrière).
+   */
+  private updateLaserHold(dt: number): void {
+    const h = this.laserHold;
+    if (!h) return;
+    const pl = this.player;
+    if (pl.dead) {
+      h.fx.end();
+      this.laserHold = null;
+      this.net.broadcast({ t: 'c', s: 'laser', m: -1 });
+      return;
+    }
+    // touche lâchée : tir tout de suite, à la portée de la charge atteinte
+    const released = !!h.key && !this.keys.isDown(h.key);
+    if (!released) h.t += dt;
+    this.castLockT = Math.max(this.castLockT, 0.05);
+    const aim = this.aimDir(pl);
+    h.dx = aim.dx;
+    h.dy = aim.dy;
+    pl.faceToward(pl.x + h.dx * 50, pl.y + h.dy * 50);
+    const k = Math.min(1, h.t / LASER.charge);
+    h.fx.update(k, dt, pl.x, pl.y, h.dx, h.dy);
+    if (!released && k < 1) return;
+    h.fx.end();
+    this.laserHold = null;
+    const spell = SPELLS.laser;
+    if (!CHEATS.infiniteMana) pl.mp = Math.max(0, pl.mp - spell.mana);
+    this.cooldowns.laser = spell.cooldown;
+    this.castLockT = 0.3;
+    // recul du lanceur : vers l'arrière du tir
+    const range = laserRange(k);
+    const push = LASER.minRange + (1 - LASER.minRange) * k;
+    this.recoilX = -h.dx * LASER.recoil * push;
+    this.recoilY = -h.dy * LASER.recoil * push;
+    // le point visé porte la portée : les autres joueurs tirent le même rayon
+    this.net.broadcast({ t: 'c', s: 'laser', x: Math.round(pl.x + h.dx * range), y: Math.round(pl.y + h.dy * range) });
+    this.fireLaser(pl, h.dx, h.dy, true, range);
+  }
+
+  /**
+   * Tir du Laser arcanique d'un perso dans le sens (`dx`, `dy`) : un gros rayon part du bâton sur `range` unités (selon la charge) et
+   * touche tous les mobs sur sa ligne (demi-largeur `radius`), qu'il repousse un peu dans le sens du tir. `local` : son
+   * propre perso (secousse, dégâts).
+   */
+  private fireLaser(pl: Player, dx: number, dy: number, local: boolean, range: number): void {
+    const spell = SPELLS.laser;
+    pl.faceToward(pl.x + dx * 50, pl.y + dy * 50);
+    pl.castPose();
+    const from = pl.staffTip();
+    const ex = pl.x + dx * range;
+    const ey = pl.y + dy * range;
+    const to = new Vector3(ex, this.world.heightAt(ex, ey) + Math.max(20, from.y - this.world.heightAt(pl.x, pl.y)) * 0.6, ey);
+    this.fx.laserBeam(from, to, spell.radius, LASER.beam);
+    if (local) this.stage.shake(220 * (range / spell.range), 0.008);
+    for (const m of this.mobs) {
+      if (!m.alive) continue;
+      // distance du mob au segment du rayon
+      const u = (m.x - pl.x) * dx + (m.y - pl.y) * dy;
+      if (u < -m.def.radius || u > range + m.def.radius) continue;
+      const off = Math.abs((m.x - pl.x) * dy - (m.y - pl.y) * dx);
+      if (off > spell.radius + m.def.radius * 0.5) continue;
+      this.fx.burst(m.x, m.bodyY, m.y, 0x7fe8ff, 10, 160, 380, 0.8);
+      if (this.net.isLeader) m.knock(dx * LASER.knock, dy * LASER.knock);
+      if (local) this.damageMob(m, this.spellDamage(spell.dmgMul), 0, false);
+    }
+  }
+
+  /** Charges de laser des autres joueurs : l'effet suit leur bâton et leur orientation ; abandonnée au-delà de la charge. */
+  private updateRemoteCharges(dt: number): void {
+    for (const [r, c] of this.remoteCharges) {
+      c.t += dt;
+      if (r.dead || c.t > LASER.charge + 1 || !this.remotes.has(r.id)) {
+        c.fx.end();
+        this.remoteCharges.delete(r);
+        continue;
+      }
+      c.fx.update(Math.min(1, c.t / LASER.charge), dt, r.x, r.y, Math.sin(r.facingAngle), Math.cos(r.facingAngle));
+    }
+  }
+
+  /** Assaut mental d'un perso sur une cible ; `local` : son propre perso (secousse, dégâts). */
   private mindBlast(pl: Player, target: Mob, local: boolean): void {
     const spell = SPELLS.mind;
     const { x, y } = target;
@@ -894,12 +1320,17 @@ export class Game implements MobHost {
       this.net.broadcast({ t: 'c', s: 'mind', m: target.id });
       this.stage.shake(90, 0.003);
     }
+    // l'onde touche les mobs `MIND_HIT_DELAY` s après le lancement (zone prise où était la cible au lancement) ;
     // les mobs touchés passent en poursuite (Mob.hurt) : c'est le sort d'aggro
-    for (const m of this.mobsInRadius(x, y, spell.radius)) {
-      m.psyHit();
-      this.fx.burst(m.x, m.bodyY, m.y, 0xb46cff, 8, 120, 380, 0.7);
-      if (local) this.damageMob(m, this.spellDamage(spell.dmgMul), 0, false);
-    }
+    this.later(MIND_HIT_DELAY, () => {
+      for (const m of this.mobsInRadius(x, y, spell.radius)) {
+        m.psyHit();
+        this.fx.burst(m.x, m.bodyY, m.y, 0xb46cff, 8, 120, 380, 0.7);
+        // attiré vers le centre de l'onde (posé par celui qui fait vivre les mobs, comme le choc de la barrière)
+        if (this.net.isLeader) m.knock((x - m.x) * 7 * MIND_PULL, (y - m.y) * 7 * MIND_PULL);
+        if (local) this.damageMob(m, this.spellDamage(spell.dmgMul), 0, false);
+      }
+    });
   }
 
   /**
@@ -989,11 +1420,18 @@ export class Game implements MobHost {
     const xp = xpForKill(mob.xp, mob.level, pl.level);
     this.hud.number(mob.headPos(24), `+${xp} XP`, 'xp');
     const ups = pl.gainXp(xp);
+    const gear = this.loot.dropFrom(mob.x, mob.y, mob.bodyY, mob.level);
+    if (gear && this.bagFree() <= 0) this.hud.message('Inventory full');
     if (ups > 0) {
       // colonne de lumière dorée qui s'abat sur le perso (elle le suit) et LEVEL UP! au-dessus de sa tête
       this.fx.levelUpBeam(() => pl.model.root.position.clone().setY(pl.z));
       this.hud.levelUp();
     }
+  }
+
+  /** Les slimes marchent au sol : poussés hors des volumes du décor (`MobHost.solid`). */
+  solid(x: number, y: number, r: number): { x: number; y: number } {
+    return this.world.move(x, y, r, 0);
   }
 
   /** Coup d'un mob (chez le chef) : sur son propre perso, appliqué ici ; sur un autre joueur, envoyé à ce joueur. */
@@ -1006,7 +1444,8 @@ export class Game implements MobHost {
   private takeHit(mob: Mob, damage: number): void {
     const pl = this.player;
     if (pl.dead) return;
-    const dmg = Math.max(1, Math.round(damage * rand(0.85, 1.15)));
+    // défense (équipement) : retire une part des dégâts
+    const dmg = Math.max(1, Math.round(damage * (1 - pl.guard) * rand(0.85, 1.15)));
     if (!CHEATS.infiniteHp) pl.hp -= dmg;
     pl.lastCombat = this.now;
     this.hud.number(new Vector3(pl.x, 90 + pl.z, pl.y), `-${dmg}`, 'player');
@@ -1079,11 +1518,25 @@ export class Game implements MobHost {
     if (mx !== 0 || my !== 0) {
       this.moveTarget = null;
       this.pendingCast = null;
+      this.chase = false;
     } else if (this.moveTarget) {
       toward(this.moveTarget.x, this.moveTarget.y, 4);
       if (mx === 0 && my === 0) this.moveTarget = null;
     } else if (t && this.pendingCast) toward(t.x, t.y, this.reach(SPELLS[this.pendingCast], t) - 15);
-    else if (t && this.attacking) toward(t.x, t.y, this.reach(this.attackSpell, t) - Math.min(20, this.attackSpell.range * 0.3));
+    else if (t && this.attacking && this.chase) toward(t.x, t.y, this.reach(this.attackSpell, t) - Math.min(20, this.attackSpell.range * 0.3));
+
+    this.updateLaserHold(dt);
+    this.updateRemoteCharges(dt);
+    // recul du tir du laser (freiné en exp(−7 t), comme celui des mobs)
+    if (Math.abs(this.recoilX) + Math.abs(this.recoilY) > 5) {
+      const p = this.world.move(pl.x + this.recoilX * dt, pl.y + this.recoilY * dt, PLAYER.radius, pl.z);
+      pl.x = p.x;
+      pl.y = p.y;
+      const k = Math.exp(-7 * dt);
+      this.recoilX *= k;
+      this.recoilY *= k;
+      if (pl.dead) this.recoilX = this.recoilY = 0;
+    }
 
     // pause de lancement de sort : le perso reste sur place (ses ordres de déplacement restent en mémoire)
     if (this.castLockT > 0) {
@@ -1091,9 +1544,20 @@ export class Game implements MobHost {
       mx = 0;
       my = 0;
     }
+    // élan du saut : en l'air sans direction, le perso garde celle qu'il avait au sol (ou la dernière donnée en l'air)
+    // jusqu'à la réception ; au sol, l'élan suit le déplacement (nul à l'arrêt)
+    if (pl.dead) this.airDrift.x = this.airDrift.y = 0;
+    else if (pl.airborne && mx === 0 && my === 0) {
+      mx = this.airDrift.x;
+      my = this.airDrift.y;
+    } else {
+      this.airDrift.x = mx;
+      this.airDrift.y = my;
+    }
     pl.moving = mx !== 0 || my !== 0;
     if (pl.moving) {
-      const want = PLAYER.speed * dt * (pl.spinning ? WHIRL.speedMul : 1) * (pl.hasteT > 0 ? BLINK_HASTE.speedMul : 1);
+      const wet = this.world.inWater(pl.x, pl.y) && pl.z < this.world.heightAt(pl.x, pl.y) + 1 ? WATER.slow : 1;
+      const want = PLAYER.speed * pl.speedMul * dt * wet * (pl.spinning ? WHIRL.speedMul : 1) * (pl.hasteT > 0 ? BLINK_HASTE.speedMul : 1);
       const p = this.world.move(pl.x + mx * want, pl.y + my * want, PLAYER.radius, pl.z);
       // bloqué contre un arbre en allant vers un clic : on abandonne au bout de 0,4 s
       const moved = Math.hypot(p.x - pl.x, p.y - pl.y);
@@ -1129,6 +1593,7 @@ export class Game implements MobHost {
     pl.regen(dt, this.now);
     pl.updateView(dt, mx, my);
     this.updateRemotes(dt);
+    for (const p of this.players) this.wade(p, dt);
     this.updateWhirls(dt);
     this.updateHaste(dt);
 
@@ -1141,10 +1606,15 @@ export class Game implements MobHost {
     if (authority) this.separateMobs();
     this.sendState(dt, authority);
     this.updateBolts(dt);
+    this.pet.update(dt);
+    for (const p of this.remotePets.values()) p.update(dt);
+    this.updateLootTarget();
+    this.loot.update(dt, () => this.pet.mouth());
     this.fx.update(dt);
 
     this.hover = this.pointer.over && !this.rotating ? this.pickMob(this.pointer.x, this.pointer.y) : null;
-    this.stage.canvas.style.cursor = this.hover ? 'pointer' : this.aiming ? 'crosshair' : 'default';
+    const overDrop = !this.hover && !this.aiming && this.pointer.over && !this.rotating && this.pickDrop(this.pointer.x, this.pointer.y);
+    this.stage.canvas.style.cursor = this.hover || overDrop ? 'pointer' : this.aiming ? 'crosshair' : 'default';
     this.drawMarks(dt);
 
     const zone = this.world.zoneAt(pl.x, pl.y);
@@ -1499,7 +1969,7 @@ export class Game implements MobHost {
     const impact = pl.updateJump(dt, floor);
     if (impact < 150) return;
     this.fx.burst(pl.x, 4 + pl.z, pl.y, 0xe8d8b0, 12, 90, 350, 0.7);
-    if (pl.z === 0) this.fx.ring(pl.x, pl.y, 26, 0xffffff, 250, 3);
+    if (pl.z - this.world.heightAt(pl.x, pl.y) < 1) this.fx.ring(pl.x, pl.y, 26, 0xffffff, 250, 3);
   }
 
   // ---------------------------------------------------------------- réseau
@@ -1629,6 +2099,7 @@ export class Game implements MobHost {
     if (!r) {
       r = new Player(this.stage.scene, s.x, s.y, peer, s.name, true, s.cl);
       this.remotes.set(peer, r);
+      this.remotePets.set(peer, new Pet(this.stage.scene, r, this.world, null));
       this.hud.message(`${s.name} joined the party`);
     }
     // réapparition au camp ou grand écart : saute directement à la position reçue
@@ -1673,6 +2144,7 @@ export class Game implements MobHost {
       this.blinkFx(r, { x: c.fx, y: c.fy }, { x: c.x, y: c.y });
       return;
     }
+    if (c.s === 'potion') return this.drinkPotion(r, false);
     r.castPose();
     if (c.s === 'nova') this.nova(r, false);
     else if (c.s === 'frost' && c.x !== undefined && c.y !== undefined) {
@@ -1686,10 +2158,51 @@ export class Game implements MobHost {
     } else if (c.s === 'mind' && mob?.alive) {
       r.faceToward(mob.x, mob.y);
       this.mindBlast(r, mob, false);
+    } else if (c.s === 'laser') {
+      // début de charge (sans point), annulation (m = −1) ou tir (point visé)
+      this.remoteCharges.get(r)?.fx.end();
+      this.remoteCharges.delete(r);
+      if (c.x !== undefined && c.y !== undefined) {
+        const d = Math.hypot(c.x - r.x, c.y - r.y) || 1;
+        this.fireLaser(r, (c.x - r.x) / d, (c.y - r.y) / d, false, d);
+      } else if (c.m === undefined) {
+        this.remoteCharges.set(r, { t: 0, fx: this.fx.laserCharge(SPELLS.laser.radius, laserRange, false, () => r.staffTip()) });
+      }
     }
   }
 
   /** Persos des autres joueurs : glissent vers la position reçue ; disparaissent sans nouvelles. */
+  /**
+   * Perso qui marche dans l'étang (pieds au fond, pas en l'air) : petites gerbes d'eau et ronds à la surface, à
+   * chaque pas ; une grosse gerbe quand il retombe d'un saut dans l'eau.
+   */
+  private wade(p: Player, dt: number): void {
+    let w = this.wadeAcc.get(p);
+    if (!w) this.wadeAcc.set(p, (w = { acc: 0, x: p.x, y: p.y }));
+    const speed = Math.hypot(p.x - w.x, p.y - w.y) / Math.max(dt, 1e-4);
+    w.x = p.x;
+    w.y = p.y;
+    const bottom = this.world.heightAt(p.x, p.y);
+    const inWater = !p.dead && this.world.inWater(p.x, p.y);
+    const airborne = p.z > bottom + 1;
+    if (!inWater || airborne) {
+      // encore en l'air au-dessus de l'eau : on retient la chute pour la gerbe d'arrivée
+      w.acc = inWater && airborne ? -1 : 0;
+      return;
+    }
+    if (w.acc < 0) {
+      this.fx.splash(p.x, p.y, this.world.waterLevel(p.x, p.y), 2.2);
+      w.acc = 0;
+      return;
+    }
+    if (speed < 20) return;
+    w.acc += dt * (speed / PLAYER.speed) * 5.5;
+    if (w.acc >= 1) {
+      w.acc = 0;
+      this.fx.splash(p.x, p.y, this.world.waterLevel(p.x, p.y), 1);
+    }
+  }
+
   private updateRemotes(dt: number): void {
     const k = Math.min(1, dt * 12);
     for (const r of [...this.remotes.values()]) {
@@ -1710,12 +2223,16 @@ export class Game implements MobHost {
     if (!r) return;
     r.remove();
     this.remotes.delete(peer);
+    this.remotePets.get(peer)?.remove();
+    this.remotePets.delete(peer);
     this.hud.message(`${r.name} left the party`);
   }
 
   private clearRemotes(): void {
     for (const r of this.remotes.values()) r.remove();
     this.remotes.clear();
+    for (const p of this.remotePets.values()) p.remove();
+    this.remotePets.clear();
     this.players = [this.player];
   }
 

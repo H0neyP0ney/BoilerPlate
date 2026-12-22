@@ -71,10 +71,8 @@ const SHAPES: Partial<Record<PropKind, Shape[]>> = {
     { r: 14, top: 94, bottom: 86, oneWay: true },
     { r: 5, top: 124, bottom: 110, oneWay: true },
   ],
-  bush: [{ r: 18, top: 26 }],
-  rock: [{ r: 16, top: 18 }],
   rock_big: [{ r: 30, top: 34 }, { at: [26, 12], r: 14, top: 15 }],
-  mushroom: [{ r: 9, top: 15 }, { at: [10, 6], r: 5.5, top: 9 }],
+  // petit rocher (rock), buissons et champignons : traversables, sans volume solide
   stump: [{ r: 14, top: 15 }],
   campfire: [{ r: 20, top: 9 }],
   sign: [{ r: 4, top: 30 }, { at: [0, 2.5], hw: 29, hd: 3, top: 50, bottom: 29, oneWay: true }],

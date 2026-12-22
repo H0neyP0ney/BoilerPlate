@@ -1,4 +1,5 @@
 import { BackSide, Color, Mesh, ShaderMaterial, SphereGeometry, UniformsLib, UniformsUtils, Vector3 } from 'three';
+import { CENTER, COAST, MAP_R, SEA } from '../config';
 
 /** Couleurs du ciel façon Wind Waker : bleu franc en haut, blanc bleuté à l'horizon (= brouillard). */
 export const SKY = { top: 0x3f9ff0, mid: 0x86cdf8, horizon: 0xd2f1ee, cloud: 0xffffff, cloudShade: 0xcfe6f7, sun: 0xfffbe8, halo: 0xfff0a8 };
@@ -134,6 +135,74 @@ void main() {
   // écume du bord, qui ondule
   float edge = 0.9 + 0.04 * sin(atan(vUv.y - 0.5, vUv.x - 0.5) * 9.0 + time * 1.5);
   col = mix(col, foam, step(edge, r));
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}`,
+  });
+}
+
+/** Rayon du rivage en GLSL : même formule que `coastR` de `config.ts` (vagues + caps), générée depuis `COAST`. */
+function coastGlsl(): string {
+  const f = (n: number): string => n.toFixed(4);
+  const waves = COAST.waves.map(([n, amp, ph]) => `  r += ${f(amp)} * sin(${f(n)} * a + ${f(ph)});`).join('\n');
+  const capes = COAST.capes
+    .map(([ca, amp, w]) => `  { float d = atan(sin(a - ${f(ca)}), cos(a - ${f(ca)})) / ${f(w)}; r += ${f(amp)} * exp(-d * d); }`)
+    .join('\n');
+  return `float coastR(float a) {\n  float r = ${f(MAP_R)};\n${waves}\n${capes}\n  return r;\n}`;
+}
+
+/**
+ * Océan autour de l'île (PROVISOIRE, même style que l'étang) : turquoise près du rivage, bleu profond au large,
+ * arabesques blanches qui dérivent, liseré d'écume qui ondule là où la plage plonge sous l'eau. Opaque, dans le
+ * brouillard (le large se fond dans l'horizon).
+ */
+export function oceanMaterial(): ShaderMaterial {
+  // distance au rivage où le sol passe sous la surface (voir `SEA` : plage en pente douce)
+  const waterline = SEA.beach + SEA.surface / SEA.slope;
+  return new ShaderMaterial({
+    fog: true,
+    uniforms: UniformsUtils.merge([
+      UniformsLib.fog,
+      {
+        deep: { value: new Color(0x1557b8) },
+        shallow: { value: new Color(0x38c6e0) },
+        foam: { value: new Color(0xffffff) },
+        time: { value: 0 },
+      },
+    ]),
+    vertexShader: /* glsl */ `
+#include <fog_pars_vertex>
+varying vec2 vWorld;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorld = wp.xz;
+  vec4 mvPosition = viewMatrix * wp;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}`,
+    fragmentShader: /* glsl */ `
+#include <fog_pars_fragment>
+uniform vec3 deep, shallow, foam;
+uniform float time;
+varying vec2 vWorld;
+${NOISE}
+${coastGlsl()}
+void main() {
+  vec2 c = vWorld - vec2(${CENTER.x.toFixed(1)}, ${CENTER.y.toFixed(1)});
+  float a = atan(c.y, c.x);
+  // distance au trait d'eau (< 0 vers le large), un peu bruitée pour un bord naturel
+  float d = coastR(a) - length(c) - ${waterline.toFixed(2)} + (vnoise(vWorld * 0.02) - 0.5) * 18.0;
+  vec3 col = mix(deep, shallow, smoothstep(-520.0, -40.0, d));
+  vec2 p = vWorld * 0.012;
+  float n = fbm(p + vec2(time * 0.06, time * 0.04)) + 0.35 * vnoise(p * 2.5 - time * 0.08);
+  float wave = step(0.9, fract(n * 4.0)) * step(0.45, vnoise(p * 1.3 + time * 0.05));
+  col = mix(col, foam, wave * 0.75);
+  // écume du rivage : un liseré qui respire, et un second qui part vers le large
+  float surf = sin(time * 1.4 + a * 40.0) * 4.0;
+  col = mix(col, foam, smoothstep(-14.0 + surf, -4.0 + surf, d));
+  float far = mod(time * 18.0, 70.0);
+  col = mix(col, foam, 0.55 * (1.0 - smoothstep(0.0, 5.0, abs(d + 20.0 + far))) * (1.0 - far / 70.0));
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
   #include <fog_fragment>

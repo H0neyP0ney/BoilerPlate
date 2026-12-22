@@ -4,10 +4,13 @@
  * Toujours actives et non réglables : les flèches (déplacement) et Échap (annuler / fermer).
  */
 
-export type Action = 'up' | 'down' | 'left' | 'right' | 'jump' | 'attack' | 'spell1' | 'spell2' | 'spell3' | 'spell4' | 'spell5' | 'spell6' | 'target' | 'help' | 'keys';
+export type Action = 'up' | 'down' | 'left' | 'right' | 'jump' | 'attack' | 'spell1' | 'spell2' | 'spell3' | 'spell4' | 'spell5' | 'spell6' | 'spell7' | 'item1' | 'target' | 'inventory' | 'help' | 'keys';
 
 /** Cases de la barre d'action, dans l'ordre (case 0 = attaque de base). Le sort d'une case dépend de la classe. */
-export const SLOT_ACTIONS: Action[] = ['attack', 'spell1', 'spell2', 'spell3', 'spell4', 'spell5', 'spell6'];
+export const SLOT_ACTIONS: Action[] = ['attack', 'spell1', 'spell2', 'spell3', 'spell4', 'spell5', 'spell6', 'spell7'];
+
+/** Cases d'objets, à droite des sorts (objet de chaque case : `ITEM_BAR` de `data/spells.ts`). */
+export const ITEM_ACTIONS: Action[] = ['item1'];
 
 /** Ordre et libellés de l'écran de réglage (les cases de sort affichent aussi le sort de la classe en cours). */
 export const ACTIONS: { id: Action; label: string }[] = [
@@ -23,7 +26,10 @@ export const ACTIONS: { id: Action; label: string }[] = [
   { id: 'spell4', label: 'Skill 4' },
   { id: 'spell5', label: 'Skill 5' },
   { id: 'spell6', label: 'Skill 6' },
+  { id: 'spell7', label: 'Skill 7' },
+  { id: 'item1', label: 'Item 1 (Health Potion)' },
   { id: 'target', label: 'Next target' },
+  { id: 'inventory', label: 'Inventory' },
   { id: 'help', label: 'Show / hide help' },
   { id: 'keys', label: 'Key bindings' },
 ];
@@ -34,14 +40,17 @@ export const DEFAULT_BINDINGS: Readonly<Record<Action, string>> = {
   left: 'q',
   right: 'd',
   jump: ' ',
-  attack: 'e',
+  attack: 'r',
   spell1: 'a',
   spell2: 'f',
   spell3: 'x',
-  spell4: 'r',
+  spell4: 'e',
   spell5: 'b',
   spell6: 'c',
+  spell7: 't',
+  item1: "'", // touche du 4 sans Maj sur AZERTY
   target: 'tab',
+  inventory: 'i',
   help: 'h',
   keys: 'k',
 };

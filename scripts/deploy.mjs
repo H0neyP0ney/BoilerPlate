@@ -7,6 +7,7 @@
 //   npm run deploy -- --skip-build envoie le dist/ existant sans rebuild
 //   npm run deploy -- --no-prompt  ne pose pas la question (utile en script)
 //   npm run deploy -- --game=_starter   autre jeu du monorepo
+//   npm run deploy -- --flat       envoie dist/ directement dans <REMOTE_DIR>/ (pas de dossier de version ; écrase ce qui y est)
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -84,18 +85,20 @@ try {
   });
 
   await client.ensureDir(env.REMOTE_DIR);
-  const existing = (await client.list()).some((f) => f.name === version);
+  const flat = flag('flat');
+  const existing = !flat && (await client.list()).some((f) => f.name === version);
   if (existing && !force) {
     fail(`La version ${version} existe déjà sur le serveur. Utilise --bump (nouvelle version) ou --force (écraser).`);
   }
 
-  console.log(`Envoi de ${dist} vers ${env.REMOTE_DIR}/${version}/ …`);
-  await client.ensureDir(version);
+  const target = flat ? env.REMOTE_DIR : `${env.REMOTE_DIR}/${version}`;
+  console.log(`Envoi de ${dist} vers ${target}/ …`);
+  if (!flat) await client.ensureDir(version);
   client.trackProgress((p) => process.stdout.write(`\r  ${p.bytesOverall} octets envoyés`));
   await client.uploadFromDir(dist);
   client.trackProgress();
-  console.log(`\n\n✔ ${name} ${version} déployé dans ${env.REMOTE_DIR}/${version}/`);
-  if (env.PUBLIC_URL) console.log(`  ${env.PUBLIC_URL.replace(/\/$/, '')}/${version}/`);
+  console.log(`\n\n✔ ${name} ${version} déployé dans ${target}/`);
+  if (env.PUBLIC_URL) console.log(`  ${env.PUBLIC_URL.replace(/\/$/, '')}/${flat ? '' : `${version}/`}`);
 } catch (e) {
   fail(`Déploiement interrompu : ${e.message}`);
 } finally {

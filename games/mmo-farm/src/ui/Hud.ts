@@ -2,28 +2,37 @@ import type { Vector3 } from 'three';
 import { FONT } from '../config';
 import { CLASS_IDS, CLASSES, type ClassId } from '../data/classes';
 import { BUFFS, type ActiveBuff, type BuffId } from '../data/buffs';
-import { SPELLS, type SpellId } from '../data/spells';
+import { ITEM_BAR, SPELLS, type SpellId } from '../data/spells';
 import { ICONS, PORTRAITS } from '../art/textures';
-import { ACTIONS, type Action, bindings, keyName, keyOf, onBindingsChange, resetBindings, RESERVED_KEYS, setBinding, SLOT_ACTIONS } from '../game/bindings';
+import { emptySlotIcon, gearIcon } from '../art/gearIcons';
+import { BAG_SLOTS, DEF_K, GEAR, type GearLook, type GearSlot, type GearStats, gearTotals, KIND_NAMES, KIND_SLOTS, RARITY, SLOT_NAMES, STAT_NAMES, statLines } from '../data/gear';
+import { ACTIONS, type Action, bindings, keyName, keyOf, onBindingsChange, ITEM_ACTIONS, resetBindings, RESERVED_KEYS, setBinding, SLOT_ACTIONS } from '../game/bindings';
 import type { Mob } from '../game/Mob';
 import type { Player } from '../game/Player';
 import { MAX_PARTY, type Net } from '../net/Net';
 
+/** Nombre de cases de l'inventaire (grille de 5 de large). */
+const INV_SLOTS = BAG_SLOTS;
+
+/** Fenêtre Équipement : emplacements dans la grille 3 × 3 (ligne par ligne) et silhouette d'un emplacement vide. */
+const EQ_LAYOUT: GearSlot[] = ['ring1', 'helmet', 'ring2', 'weapon', 'armor', 'offhand', 'gloves', 'belt', 'boots'];
+const EQ_LOOK: Record<GearSlot, GearLook> = { ring1: 'ring', ring2: 'ring', helmet: 'helmet', armor: 'armor', gloves: 'gloves', belt: 'belt', boots: 'boots', weapon: 'staff', offhand: 'offhand' };
+
 /** Texte de l'aide, avec les touches réglées. */
-function helpLines(cls: ClassId): string[] {
+function helpLines(bar: readonly SpellId[]): string[] {
   const k = keyOf;
   const move = (['up', 'left', 'down', 'right'] as Action[]).map(k);
-  const bar = CLASSES[cls].bar;
   return [
     `${move.every((m) => m.length === 1) ? move.join('') : move.join(' ')} / arrows: move (relative to the camera)`,
     'Left click on the ground: walk there (hold: follow the cursor)',
-    'Left click on a monster: target it (click again: attack)',
+    'Left click on a monster: target and attack it',
     'Smartcast: a spell key fires at the cursor (targeted spells pick the monster nearest to it)',
     'Hold right click: rotate the camera · Wheel: zoom',
-    `${k('jump')}: jump · ${k('attack')}: attack target · ${k('target')}: next target`,
-    ...bar.slice(1).map((id, i) => `${k(SLOT_ACTIONS[i + 1])}: ${SPELLS[id].name} — ${SPELLS[id].desc.split('.')[0].toLowerCase()}`),
-    `Esc: cancel · ${k('help')}: help · ${k('keys')}: key bindings`,
-    'Menu button (top right): switch class, key bindings, help',
+    `${k('jump')}: jump · ${k('target')}: next target`,
+    'Drag a spell onto another slot of the bar to swap them',
+    ...bar.map((id, i) => `${k(SLOT_ACTIONS[i])}: ${SPELLS[id].name} — ${SPELLS[id].desc.split('.')[0].toLowerCase()}`),
+    `Esc: cancel / close · ${k('inventory')}: inventory · ${k('help')}: help · ${k('keys')}: key bindings`,
+    'Menu button (top right): switch class, inventory, key bindings, help',
   ];
 }
 
@@ -37,7 +46,8 @@ const CSS = `
 #hud .bar > b { position: absolute; inset: 0; font-size: 11px; line-height: 16px; text-align: center; font-weight: bold; }
 #hud .hp > i:not(.ghost) { background: linear-gradient(#ff7a80, #f0434a 55%, #c22a32); }
 #hud .mp > i { background: linear-gradient(#7cc6ff, #3aa0ff 55%, #1f6fd0); }
-#hud #player { position: absolute; left: 12px; top: 12px; width: 280px; height: 78px; }
+/* cadre du joueur : nom puis trois barres (vie, mana, XP) séparées par des espaces réguliers de 8 px */
+#hud #player { position: absolute; left: 12px; top: 12px; width: 280px; height: 94px; }
 #hud #portrait { position: absolute; left: -2px; top: -2px; width: 82px; height: 82px; border-radius: 50%; border: 3px solid #f2b632; box-shadow: 0 0 0 3px #0e1a3a; background: #3a7fd8 center/cover; pointer-events: auto; cursor: pointer; }
 #hud #portrait:hover { filter: brightness(1.15); box-shadow: 0 0 0 3px #0e1a3a, 0 0 12px #ffd34f; }
 #hud #classWrap { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(8,14,32,.55); pointer-events: auto; }
@@ -51,10 +61,18 @@ const CSS = `
 #hud .ccard .cd2 { font-size: 12px; color: #c8d8ff; margin: 4px 0 8px; min-height: 32px; }
 #hud .ccard .icons { display: flex; gap: 4px; justify-content: center; }
 #hud .ccard .icons img { width: 30px; height: 30px; border-radius: 6px; }
-#hud #plvl { position: absolute; left: 22px; top: 64px; min-width: 34px; padding: 0 5px; height: 22px; line-height: 22px; text-align: center; font-weight: bold; font-size: 14px; color: #ffd34f; background: #1f3266; border: 2px solid #f2b632; border-radius: 11px; box-shadow: 0 0 0 2px #0e1a3a; }
-#hud #pname { position: absolute; left: 92px; top: 6px; font-weight: bold; font-size: 15px; }
-#hud #player .hp { position: absolute; left: 90px; right: 12px; top: 28px; }
-#hud #player .mp { position: absolute; left: 90px; right: 12px; top: 50px; }
+#hud #plvl { position: absolute; left: 22px; top: 70px; min-width: 34px; padding: 0 5px; height: 22px; line-height: 22px; text-align: center; font-weight: bold; font-size: 14px; color: #ffd34f; background: #1f3266; border: 2px solid #f2b632; border-radius: 11px; box-shadow: 0 0 0 2px #0e1a3a; }
+#hud #pname { position: absolute; left: 92px; top: 7px; font-weight: bold; font-size: 15px; }
+#hud #player .hp { position: absolute; left: 90px; right: 12px; top: 30px; }
+#hud #player .mp { position: absolute; left: 90px; right: 12px; top: 54px; }
+/* petite barre d'XP du cadre du joueur, sous la mana */
+#hud #player .pxp { position: absolute; left: 90px; right: 12px; top: 78px; height: 8px; border-radius: 4px; overflow: hidden; background: #070d24; box-shadow: 0 0 0 1.5px #0e1a3a; }
+#hud #player .pxp > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: linear-gradient(#ffe07a, #f0a31e); transition: width .12s; }
+/* compteur d'or sous le cadre du joueur : masqué (l'or reste affiché dans l'inventaire) */
+#hud #gold { display: none !important; position: absolute; right: 4px; top: 82px; height: 26px; padding: 0 12px 0 30px; line-height: 26px; font-weight: bold; font-size: 16px; color: #ffe27a; background: #1f3266; border: 2px solid #f2b632; border-radius: 13px; box-shadow: 0 0 0 2px #0e1a3a; }
+#hud #gold i { position: absolute; left: 5px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff4b0, #ffd34f 45%, #d88a10); box-shadow: inset 0 0 0 2px #b86a00, 0 0 0 1px #3a1e00; }
+#hud #gold.bump { animation: goldBump .3s cubic-bezier(.3,1.6,.6,1); }
+@keyframes goldBump { 0% { transform: scale(1); } 40% { transform: scale(1.2); } 100% { transform: scale(1); } }
 #hud #target { position: absolute; left: 50%; top: 12px; width: 300px; margin-left: -150px; height: 60px; display: none; }
 #hud #tname { position: absolute; left: 0; right: 0; top: 7px; text-align: center; font-weight: bold; font-size: 16px; }
 #hud #target .hp { position: absolute; left: 14px; right: 14px; top: 32px; }
@@ -79,6 +97,14 @@ const CSS = `
 #hud .slot .cdt { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: bold; }
 #hud .slot .key { position: absolute; left: 5px; top: 2px; font-size: 14px; font-weight: bold; }
 #hud .slot .key.small { font-size: 10px; }
+#hud .slot .qty { position: absolute; right: 5px; bottom: 0; font-size: 15px; font-weight: bold; color: #ffffff; }
+#hud #bar .sep { width: 10px; flex: none; }
+#hud .slot.empty img { filter: grayscale(1) brightness(.6); }
+/* glisser-déposer d'une case de sort : case de départ estompée, case visée en surbrillance, icône qui suit le curseur */
+#hud .slot.dragFrom img { opacity: .35; }
+#hud .slot.dropOn { box-shadow: inset 0 0 0 3px #7dff8f, 0 0 14px #7dff8f; }
+#hud .slotGhost { position: fixed; z-index: 50; width: 50px; height: 50px; margin: -25px 0 0 -25px; border-radius: 9px; opacity: .85; pointer-events: none; box-shadow: 0 0 0 2px #f2b632, 0 6px 14px rgba(0,0,0,.4); }
+#hud .slot.bump { animation: goldBump .3s cubic-bezier(.3,1.6,.6,1); }
 #hud .slot .cost { position: absolute; right: 5px; bottom: 2px; font-size: 10px; font-weight: bold; color: #9fc4ff; }
 #hud #msg { position: absolute; left: 0; right: 0; bottom: 120px; text-align: center; font-size: 18px; font-weight: bold; color: #ffd34f; opacity: 0; transition: opacity .4s; }
 #hud #zone { position: absolute; left: 0; right: 0; top: 110px; text-align: center; font-size: 32px; font-weight: bold; opacity: 0; transition: opacity .6s, transform .6s; }
@@ -104,7 +130,7 @@ const CSS = `
 #hud .label .lbar i { position: absolute; left: 0; top: 0; bottom: 0; }
 #hud .label.ally { color: #a8ffb0; }
 #hud .label.ally .lv { color: #ffd34f; }
-#hud #under { position: absolute; left: 12px; top: 100px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+#hud #under { position: absolute; left: 12px; top: 118px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 #hud #buffs { display: flex; gap: 5px; }
 #hud #buffs:empty { display: none; }
 #hud .buff { position: relative; width: 36px; height: 36px; border-radius: 8px; background: #0e1a3a; box-shadow: inset 0 0 0 2px #f2b632, 0 2px 6px rgba(0,0,0,.3); pointer-events: auto; }
@@ -116,7 +142,7 @@ const CSS = `
 #hud .buff b { position: absolute; right: 2px; bottom: 0; font-size: 12px; }
 #hud #menu #clsBtn { padding-left: 4px; }
 #hud #clsBtn img { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #0e1a3a; background: #3a7fd8; }
-#hud #party { position: absolute; left: 12px; top: 144px; display: flex; flex-direction: column; gap: 6px; }
+#hud #party { position: absolute; left: 12px; top: 162px; display: flex; flex-direction: column; gap: 6px; }
 #hud .member { position: relative; width: 200px; height: 40px; border-width: 2px; border-radius: 10px; }
 #hud .member .mname { position: absolute; left: 10px; top: 3px; right: 10px; font-size: 12px; font-weight: bold; white-space: nowrap; overflow: hidden; }
 #hud .member .bar { position: absolute; left: 8px; right: 8px; top: 20px; height: 12px; }
@@ -159,6 +185,29 @@ const CSS = `
 #hud .lvlup::before { z-index: -1; -webkit-text-stroke: 14px #ffffff; }
 #hud .lvlup::after { z-index: -2; -webkit-text-stroke: 20px #8a4c00; -webkit-text-fill-color: #8a4c00; }
 #hud .num::after { z-index: -2; -webkit-text-stroke: .34em var(--rim); -webkit-text-fill-color: var(--rim); }
+/* inventaire (touche I) : fenêtre à droite, déplaçable par son titre ; grille d'objets et or en bas */
+/* sacs (touche I) : fenêtre Équipement au-dessus de l'inventaire, à droite, déplaçables ensemble par leurs titres */
+#hud #bags { position: absolute; right: 16px; top: 56px; display: none; flex-direction: column; gap: 10px; pointer-events: auto; }
+#hud #bags.open { display: flex; animation: pop .2s cubic-bezier(.3,1.6,.6,1); }
+#hud #inv, #hud #equip { width: 336px; padding: 0 12px 12px; box-sizing: border-box; }
+#hud #equip .ihead, #hud #inv .ihead { position: relative; height: 38px; line-height: 38px; text-align: center; font-size: 18px; font-weight: bold; color: #ffd34f; cursor: move; }
+#hud #equip .ihead button, #hud #inv .ihead button { position: absolute; right: -4px; top: 6px; width: 26px; height: 26px; padding: 0; border-radius: 8px; border: 2px solid #0e1a3a; font: bold 14px ${FONT}; color: #0e1a3a; background: linear-gradient(#ffe27a, #f2b632); cursor: pointer; }
+#hud #equip .ihead button:hover, #hud #inv .ihead button:hover { filter: brightness(1.1); }
+#hud #invGrid { display: grid; grid-template-columns: repeat(5, 56px); gap: 6px; justify-content: center; padding: 8px; border-radius: 10px; background: rgba(7,13,36,.55); }
+#hud #eqBody { display: flex; gap: 10px; align-items: flex-start; padding: 8px; border-radius: 10px; background: rgba(7,13,36,.55); }
+#hud #eqGrid { display: grid; grid-template-columns: repeat(3, 56px); gap: 6px; }
+#hud #eqStats { flex: 1; font-size: 12px; line-height: 1.6; color: #c8d8ff; }
+#hud #eqStats b { color: #fff; }
+#hud #eqStats .plus { color: #7dff8f; }
+#hud #eqGrid .slot img.ghost { opacity: 1; }
+#hud #invGrid .slot, #hud #eqGrid .slot { width: 56px; height: 56px; }
+#hud #eqGrid .slot img { width: 48px; height: 48px; }
+#hud #invGrid .slot img { width: 48px; height: 48px; }
+#hud #eqGrid .slot:not(.full), #hud #invGrid .slot:not(.full) { cursor: default; box-shadow: inset 0 0 0 2px #2c4a8f; }
+#hud #eqGrid .slot:not(.full):hover, #hud #invGrid .slot:not(.full):hover { box-shadow: inset 0 0 0 2px #2c4a8f; }
+#hud #invFoot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 13px; color: #c8d8ff; }
+#hud #invGold { position: relative; height: 26px; padding: 0 12px 0 30px; line-height: 26px; font-weight: bold; font-size: 16px; color: #ffe27a; background: #0e1a3a; border: 2px solid #f2b632; border-radius: 13px; }
+#hud #invGold i { position: absolute; left: 5px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff4b0, #ffd34f 45%, #d88a10); box-shadow: inset 0 0 0 2px #b86a00, 0 0 0 1px #3a1e00; }
 `;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, parent: HTMLElement, cls = '', html = ''): HTMLElementTagNameMap[K] {
@@ -200,16 +249,24 @@ interface Label {
   fill: HTMLElement;
 }
 
-/** Chiffres flottants : taille, dégradé (haut, milieu, bas) et liseré extérieur. */
+/** Chiffres flottants : taille, dégradé (haut, milieu, bas) et liseré extérieur (dégâts −15 % le 22/12 : 36 / 44 / 34 avant). */
 const NUM_STYLE = {
-  mob: { size: 36, c0: '#ffffff', c1: '#fff4b8', c2: '#ffb833', rim: '#ff7a1a' },
-  crit: { size: 44, c0: '#fff7a8', c1: '#ffb020', c2: '#ff3d2e', rim: '#ffffff' },
-  player: { size: 34, c0: '#ffd0d0', c1: '#ff6a6a', c2: '#d81e3c', rim: '#ffffff' },
+  mob: { size: 31, c0: '#ffffff', c1: '#fff4b8', c2: '#ffb833', rim: '#ff7a1a' },
+  crit: { size: 37, c0: '#fff7a8', c1: '#ffb020', c2: '#ff3d2e', rim: '#ffffff' },
+  player: { size: 29, c0: '#ffd0d0', c1: '#ff6a6a', c2: '#d81e3c', rim: '#ffffff' },
   xp: { size: 24, c0: '#f2ffd0', c1: '#b8f07a', c2: '#5cc23a', rim: '#1b1140' },
+  gold: { size: 22, c0: '#fff6c8', c1: '#ffd34f', c2: '#e08a00', rim: '#3a1e00' },
+  heal: { size: 30, c0: '#f2ffe0', c1: '#7dff8f', c2: '#1fb84a', rim: '#ffffff' },
 } as const;
 
 export interface HudHost {
   useSlot(id: SpellId): void;
+  /** Barre de sorts dans l'ordre choisi par le joueur ; échange de deux cases. */
+  readonly bar: SpellId[];
+  swapSlots(a: number, b: number): void;
+  /** Équipement : porter l'objet `i` du sac, retirer l'objet d'un emplacement. */
+  equipFromBag(i: number): void;
+  unequip(slot: GearSlot): void;
   setClass(cls: ClassId): void;
   readonly cooldowns: Record<SpellId, number>;
   /** Buffs / debuffs actifs du joueur (barre sous le portrait). */
@@ -269,6 +326,8 @@ export class Hud {
         <div id="pname" class="stroke">Mage</div>
         <div class="bar hp"><i class="ghost"></i><i></i><b class="stroke"></b></div>
         <div class="bar mp"><i></i><b class="stroke"></b></div>
+        <div class="pxp"><i></i></div>
+        <div id="gold" class="stroke"><i></i><b></b></div>
       </div>
       <div id="target" class="panel"><div id="tname" class="stroke"></div><div class="bar hp"><i class="ghost"></i><i></i><b class="stroke"></b></div></div>
       <div id="bar" class="panel"></div>
@@ -284,9 +343,13 @@ export class Hud {
         <h3 class="stroke">Choose your class</h3>
         <div id="classList"></div>
       </div></div>
+      <div id="bags">
+        <div id="equip" class="panel"><div id="eqHead" class="ihead stroke">Equipment<button id="eqClose">✕</button></div><div id="eqBody"><div id="eqGrid"></div><div id="eqStats" class="stroke"></div></div></div>
+        <div id="inv" class="panel"><div id="invHead" class="ihead stroke">Inventory<button id="invClose">✕</button></div><div id="invGrid"></div><div id="invFoot"><span id="invCount" class="stroke"></span><div id="invGold" class="stroke"><i></i><b></b></div></div></div>
+      </div>
       <div id="under"><div id="buffs"></div></div>
       <button id="menuBtn">☰ Menu</button>
-      <div id="menu" class="panel"><button id="clsBtn"><img id="clsImg"><span id="clsName"></span></button><button id="menuClass">Choose class…</button><button id="menuKeys">Key bindings</button><button id="menuHelp">Help</button></div>
+      <div id="menu" class="panel"><button id="clsBtn"><img id="clsImg"><span id="clsName"></span></button><button id="menuClass">Choose class…</button><button id="menuInv">Inventory</button><button id="menuKeys">Key bindings</button><button id="menuHelp">Help</button></div>
       <div id="party"></div>
       <div id="net" class="panel">
         <h3 class="stroke">Play with friends</h3>
@@ -304,7 +367,7 @@ export class Hud {
         </div>
       </div>
       <div id="tip"></div><div id="fade"></div>`;
-    for (const id of ['labels', 'nums', 'plvl', 'target', 'tname', 'bar', 'msg', 'zone', 'big', 'help', 'tip', 'fade', 'player', 'portrait', 'pname', 'party', 'net', 'netSolo', 'netWait', 'netOn', 'netName', 'netHost', 'netCode', 'netJoin', 'netPcode', 'netCount', 'netCopy', 'netLeave', 'helpText', 'helpKeys', 'keysWrap', 'keys', 'keysList', 'keysReset', 'keysClose', 'classWrap', 'classList', 'clsBtn', 'clsImg', 'clsName', 'buffs', 'menuBtn', 'menu', 'menuClass', 'menuKeys', 'menuHelp']) {
+    for (const id of ['labels', 'nums', 'plvl', 'target', 'tname', 'bar', 'msg', 'zone', 'big', 'help', 'tip', 'fade', 'player', 'portrait', 'pname', 'party', 'net', 'netSolo', 'netWait', 'netOn', 'netName', 'netHost', 'netCode', 'netJoin', 'netPcode', 'netCount', 'netCopy', 'netLeave', 'helpText', 'helpKeys', 'keysWrap', 'keys', 'keysList', 'keysReset', 'keysClose', 'classWrap', 'classList', 'clsBtn', 'clsImg', 'clsName', 'buffs', 'gold', 'menuBtn', 'menu', 'menuClass', 'menuKeys', 'menuHelp', 'menuInv', 'inv', 'invHead', 'invClose', 'invGrid', 'invCount', 'invGold', 'bags', 'equip', 'eqHead', 'eqClose', 'eqGrid', 'eqStats']) {
       this.q[id] = this.root.querySelector(`#${id}`)!;
     }
     this.rebuildBar();
@@ -312,6 +375,7 @@ export class Hud {
     this.setupClassPanel();
     this.setupKeysPanel();
     this.setupMenu();
+    this.setupInventory();
     // aide repliée au départ : on l'ouvre depuis le Menu (ou avec sa touche)
     this.q.help.style.display = 'none';
     this.refreshKeys();
@@ -327,7 +391,10 @@ export class Hud {
     (this.q.clsImg as HTMLImageElement).src = PORTRAITS[other];
     this.q.clsName.textContent = `Switch to ${CLASSES[other].name}`;
     this.q.bar.replaceChildren();
-    this.slots = CLASSES[cls].bar.map((id, i) => this.makeSlot(id, SLOT_ACTIONS[i]));
+    this.slots = this.host.bar.map((id, i) => this.makeSlot(id, SLOT_ACTIONS[i], i));
+    // cases d'objets, séparées des sorts par un petit espace
+    el('div', this.q.bar, 'sep');
+    for (const [i, id] of ITEM_BAR.entries()) this.slots.push(this.makeSlot(id, ITEM_ACTIONS[i]));
     const xp = el('div', this.q.bar);
     xp.id = 'xp';
     this.xpFill = el('i', xp);
@@ -386,6 +453,7 @@ export class Hud {
       });
     item('clsBtn', () => {});
     item('menuClass', () => this.toggleClasses(true));
+    item('menuInv', () => this.toggleInventory(true));
     item('menuKeys', () => this.toggleKeys(true));
     item('menuHelp', () => this.toggleHelp());
   }
@@ -412,10 +480,10 @@ export class Hud {
       s.key.classList.toggle('small', label.length > 1);
     }
     // une ligne = un bloc : l'aide garde sa mise en page même si le navigateur réécrit le texte
-    this.q.helpText.replaceChildren(...helpLines(this.host.player.cls).map((line) => Object.assign(document.createElement('div'), { textContent: line })));
+    this.q.helpText.replaceChildren(...helpLines(this.host.bar).map((line) => Object.assign(document.createElement('div'), { textContent: line })));
     for (const [a, b] of this.keyButtons) b.textContent = a === this.waitKey ? 'Press a key…' : keyName(bindings[a]);
     // cases de sort : le nom du sort de la classe en cours à côté
-    const bar = CLASSES[this.host.player.cls].bar;
+    const bar = this.host.bar;
     for (const [a, span] of this.keyLabels) {
       const i = SLOT_ACTIONS.indexOf(a);
       const base = ACTIONS.find((x) => x.id === a)!.label;
@@ -531,7 +599,20 @@ export class Hud {
     }
   }
 
-  private makeSlot(id: SpellId, action: Action): Slot {
+  /** Glisser-déposer d'une case de sort en cours (indice de départ, fantôme qui suit le curseur, case survolée). */
+  private drag: { from: number; x: number; y: number; ghost: HTMLImageElement | null; over: HTMLElement | null } | null = null;
+
+  /**
+   * Case de sort : un clic (appui puis relâché sans bouger) lance le sort ; glisser l'icône sur une autre case de sort
+   * échange les deux (`index` : place dans la barre ; cases d'objets : pas d'index, pas de glisser).
+   */
+  /** Case de sort (pas d'objet) sous un point de l'écran. */
+  private spellSlotAt(x: number, y: number): HTMLElement | null {
+    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>('#bar .slot');
+    return hit && hit.dataset.slot ? hit : null;
+  }
+
+  private makeSlot(id: SpellId, action: Action, index?: number): Slot {
     const s = SPELLS[id];
     const root = el('div', this.q.bar, 'slot');
     el('img', root).src = ICONS[s.icon];
@@ -539,9 +620,56 @@ export class Hud {
     const cdt = el('div', root, 'cdt stroke');
     const key = el('div', root, 'key stroke');
     if (s.mana > 0) el('div', root, 'cost stroke').textContent = String(s.mana);
+    // objet : quantité en bas à droite (illimitée pour l'instant)
+    if (s.item) el('div', root, 'qty stroke');
+    root.dataset.slot = index === undefined ? '' : String(index);
     root.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
-      if (e.button === 0) this.host.useSlot(id);
+      if (e.button !== 0) return;
+      if (index === undefined) {
+        this.host.useSlot(id);
+        return;
+      }
+      this.drag = { from: index, x: e.clientX, y: e.clientY, ghost: null, over: null };
+      const move = (ev: PointerEvent): void => {
+        const d = this.drag;
+        if (!d) return;
+        if (!d.ghost && Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 6) {
+          d.ghost = Object.assign(document.createElement('img'), { src: ICONS[SPELLS[id].icon] });
+          d.ghost.className = 'slotGhost';
+          this.root.appendChild(d.ghost);
+          root.classList.add('dragFrom');
+          this.q.tip.style.display = 'none';
+        }
+        if (!d.ghost) return;
+        d.ghost.style.left = `${ev.clientX}px`;
+        d.ghost.style.top = `${ev.clientY}px`;
+        const over = this.spellSlotAt(ev.clientX, ev.clientY);
+        if (over !== d.over) {
+          d.over?.classList.remove('dropOn');
+          if (over && over !== root) over.classList.add('dropOn');
+          d.over = over;
+        }
+      };
+      const up = (ev: PointerEvent): void => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        const d = this.drag;
+        this.drag = null;
+        if (!d) return;
+        root.classList.remove('dragFrom');
+        d.over?.classList.remove('dropOn');
+        if (!d.ghost) {
+          // simple clic : lance le sort
+          this.host.useSlot(id);
+          return;
+        }
+        d.ghost.remove();
+        const target = this.spellSlotAt(ev.clientX, ev.clientY);
+        if (target) this.host.swapSlots(d.from, Number(target.dataset.slot));
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
     });
     root.addEventListener('pointerenter', () => this.showTip(id, action, root));
     root.addEventListener('pointerleave', () => (this.q.tip.style.display = 'none'));
@@ -559,7 +687,184 @@ export class Hud {
     const r = slot.getBoundingClientRect();
     tip.style.left = `${r.left + r.width / 2}px`;
     tip.style.top = `${r.top - 12}px`;
+    tip.style.transform = '';
     tip.style.display = 'block';
+  }
+
+  // ---------------------------------------------------------------- inventaire et équipement
+
+  private invSlots: HTMLDivElement[] = [];
+  private readonly eqSlots = new Map<GearSlot, HTMLDivElement>();
+  private invShown = '';
+
+  /**
+   * Fenêtres Équipement (au-dessus) et Inventaire : grille de `INV_SLOTS` cases (potions empilées, un objet
+   * d'équipement par case), or en bas ; les deux se déplacent ensemble par leurs titres.
+   */
+  private setupInventory(): void {
+    const { bags, invHead, eqHead, invClose, eqClose, invGrid, eqGrid } = this.q;
+    bags.addEventListener('pointerdown', (e) => e.stopPropagation());
+    for (const b of [invClose, eqClose]) b.addEventListener('click', () => this.toggleInventory(false));
+    for (let i = 0; i < INV_SLOTS; i++) this.invSlots.push(el('div', invGrid, 'slot'));
+    for (const slot of EQ_LAYOUT) this.eqSlots.set(slot, el('div', eqGrid, 'slot'));
+    // glisser les fenêtres par un titre (gardées dans l'écran)
+    for (const head of [invHead, eqHead]) {
+      head.addEventListener('pointerdown', (e) => {
+        if (e.target instanceof HTMLButtonElement) return;
+        const r = bags.getBoundingClientRect();
+        const dx = e.clientX - r.left;
+        const dy = e.clientY - r.top;
+        const move = (ev: PointerEvent): void => {
+          bags.style.right = 'auto';
+          bags.style.left = `${Math.max(0, Math.min(innerWidth - r.width, ev.clientX - dx))}px`;
+          bags.style.top = `${Math.max(0, Math.min(innerHeight - r.height, ev.clientY - dy))}px`;
+        };
+        const up = (): void => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+      });
+    }
+  }
+
+  get invOpen(): boolean {
+    return this.q.bags.classList.contains('open');
+  }
+
+  toggleInventory(open = !this.invOpen): void {
+    this.q.bags.classList.toggle('open', open);
+    this.hideTip();
+    this.invShown = '';
+  }
+
+  private hideTip(): void {
+    this.q.tip.style.display = 'none';
+  }
+
+  /** Remet une case à vide (contenu, contour, actions). */
+  private clearSlot(slot: HTMLDivElement): void {
+    slot.replaceChildren();
+    slot.className = 'slot';
+    slot.style.boxShadow = '';
+    slot.onpointerdown = slot.onpointerenter = slot.onpointerleave = null;
+  }
+
+  /** Case occupée par un objet d'équipement : icône, contour de la couleur de sa rareté, bulle, clic. */
+  private fillGearSlot(slot: HTMLDivElement, id: string, click: () => void, hint: string, compare?: GearSlot): void {
+    const g = GEAR[id];
+    const col = RARITY[g.rarity].color;
+    el('img', slot).src = gearIcon(id);
+    slot.className = 'slot full';
+    if (g.rarity !== 'normal') slot.style.boxShadow = `inset 0 0 0 2px ${col}, 0 0 8px ${col}`;
+    slot.onpointerdown = (e) => {
+      e.stopPropagation();
+      if (e.button !== 0) return;
+      this.hideTip();
+      click();
+    };
+    slot.onpointerenter = () => this.showGearTip(id, slot, hint, compare);
+    slot.onpointerleave = () => this.hideTip();
+  }
+
+  /** Bulle d'un objet : nom (couleur de rareté), rareté et catégorie, stats, phrase, comparaison avec l'objet porté. */
+  private showGearTip(id: string, slot: HTMLElement, hint: string, compare?: GearSlot): void {
+    const g = GEAR[id];
+    const r = RARITY[g.rarity];
+    const lines = [`<b style="color:${r.color}">${g.name}</b>`, `<span style="color:${r.color}">${r.name} ${KIND_NAMES[g.kind]}</span>`, ...statLines(g.stats)];
+    lines.push(`<i style="color:#9fb2dc">${g.flavor}</i>`);
+    const worn = compare ? this.host.player.equip[compare] : undefined;
+    if (worn && worn !== id) {
+      const w = GEAR[worn];
+      const diff: string[] = [];
+      for (const k of Object.keys(STAT_NAMES) as (keyof GearStats)[]) {
+        const d = (g.stats[k] ?? 0) - (w.stats[k] ?? 0);
+        if (d) diff.push(`<span style="color:${d > 0 ? '#7dff8f' : '#ff7a7a'}">${d > 0 ? '+' : ''}${d}${k === 'speed' ? '%' : ''} ${STAT_NAMES[k]}</span>`);
+      }
+      lines.push(`<span style="color:#c8d8ff">Instead of <span style="color:${RARITY[w.rarity].color}">${w.name}</span>:</span>${diff.length ? ' ' + diff.join(', ') : ' same stats'}`);
+    }
+    lines.push(`<span style="color:#ffd34f">${hint}</span>`);
+    const tip = this.q.tip;
+    tip.innerHTML = lines.join('\n');
+    // à gauche de la case (les fenêtres sont au bord droit de l'écran)
+    const b = slot.getBoundingClientRect();
+    tip.style.left = `${b.left - 10}px`;
+    tip.style.top = `${b.top + b.height / 2}px`;
+    tip.style.transform = 'translate(-100%, -50%)';
+    tip.style.display = 'block';
+  }
+
+  private updateInventory(): void {
+    const pl = this.host.player;
+    const gb = this.q.invGold.querySelector('b')!;
+    if (gb.textContent !== String(pl.gold)) gb.textContent = String(pl.gold);
+    const key = `${pl.potions}|${pl.items.join(',')}|${EQ_LAYOUT.map((s) => pl.equip[s] ?? '').join(',')}|${pl.maxHp}|${pl.atk}`;
+    if (key === this.invShown) return;
+    this.invShown = key;
+
+    // sac : pile de potions d'abord, puis les objets d'équipement
+    const used = pl.items.length + (pl.potions > 0 ? 1 : 0);
+    this.q.invCount.textContent = `${used} / ${INV_SLOTS}`;
+    let c = 0;
+    if (pl.potions > 0) {
+      const slot = this.invSlots[c++];
+      this.clearSlot(slot);
+      slot.className = 'slot full';
+      el('img', slot).src = ICONS[SPELLS.potion.icon];
+      el('div', slot, 'qty stroke').textContent = String(pl.potions);
+      slot.onpointerdown = (e) => {
+        e.stopPropagation();
+        if (e.button === 0) this.host.useSlot('potion');
+      };
+      const action = ITEM_ACTIONS[ITEM_BAR.indexOf('potion')];
+      slot.onpointerenter = () => this.showTip('potion', action, slot);
+      slot.onpointerleave = () => this.hideTip();
+    }
+    pl.items.forEach((id, i) => {
+      const slot = this.invSlots[c++];
+      if (!slot) return;
+      this.clearSlot(slot);
+      const slots = KIND_SLOTS[GEAR[id].kind];
+      // bague : comparée à celle qu'elle remplacerait (aucune s'il reste un doigt libre)
+      const cmp = slots.find((s) => !pl.equip[s]) ? undefined : slots[0];
+      this.fillGearSlot(slot, id, () => this.host.equipFromBag(i), 'Click: equip', cmp);
+    });
+    for (; c < INV_SLOTS; c++) this.clearSlot(this.invSlots[c]);
+
+    // équipement porté
+    for (const [s, slot] of this.eqSlots) {
+      this.clearSlot(slot);
+      const id = pl.equip[s];
+      if (id) this.fillGearSlot(slot, id, () => this.host.unequip(s), 'Click: unequip');
+      else {
+        const img = el('img', slot, 'ghost');
+        img.src = emptySlotIcon(EQ_LOOK[s]);
+        slot.onpointerenter = () => {
+          const tip = this.q.tip;
+          tip.innerHTML = `<b>${SLOT_NAMES[s]}</b>\n<span style="color:#9fb2dc">Empty</span>`;
+          const b = slot.getBoundingClientRect();
+          tip.style.left = `${b.left - 10}px`;
+          tip.style.top = `${b.top + b.height / 2}px`;
+          tip.style.transform = 'translate(-100%, -50%)';
+          tip.style.display = 'block';
+        };
+        slot.onpointerleave = () => this.hideTip();
+      }
+    }
+
+    // résumé des stats (bonus de l'équipement en vert)
+    const t = gearTotals(pl.equip);
+    const plus = (v: number, pct = false): string => (v ? ` <span class="plus">+${v}${pct ? '%' : ''}</span>` : '');
+    const guard = Math.round(pl.guard * 100);
+    this.q.eqStats.innerHTML = [
+      `Power <b>${pl.atk}</b>${plus(t.atk)}`,
+      `HP <b>${pl.maxHp}</b>${plus(t.hp)}`,
+      `Mana <b>${pl.maxMp}</b>${plus(t.mp)}`,
+      `Defense <b>${t.def}</b>${guard ? ` <span class="plus">−${guard}% dmg</span>` : ''}`,
+      `Speed <b>${100 + t.speed}%</b>`,
+    ].join('<br>');
+    void DEF_K;
   }
 
   toggleHelp(): void {
@@ -623,8 +928,9 @@ export class Hud {
   }
 
   /** Chiffre flottant (dégâts, XP) accroché à un point du monde. */
-  number(pos: Vector3, text: string, kind: 'mob' | 'crit' | 'player' | 'xp'): void {
-    const st = NUM_STYLE[kind];
+  number(pos: Vector3, text: string, kind: keyof typeof NUM_STYLE | `#${string}`): void {
+    // couleur libre (nom d'un objet ramassé, couleur de sa rareté)
+    const st = kind.startsWith('#') ? { size: 24, c0: '#ffffff', c1: kind, c2: kind, rim: '#1b1140' } : NUM_STYLE[kind as keyof typeof NUM_STYLE];
     const shown = kind === 'crit' ? `${text}!` : text;
     const e = el('div', this.q.nums, 'num');
     el('span', e, '', shown);
@@ -634,9 +940,22 @@ export class Hud {
     this.nums.push({ el: e, pos: pos.clone().add({ x: (Math.random() - 0.5) * 16, y: 0, z: 0 } as Vector3), t: 0, tilt: (Math.random() - 0.5) * (kind === 'crit' ? 16 : 10), drift: (Math.random() - 0.5) * 60, crit: kind === 'crit' });
   }
 
+  /** Or ou potion ramassé : le compteur d'or (ou la case de la potion) fait un petit bond. */
+  bagChanged(kind: 'gold' | 'potion' | 'gear'): void {
+    const e = kind === 'gold' ? this.q.gold : kind === 'potion' ? this.slots.find((s) => s.id === 'potion')?.root : null;
+    if (!e) return;
+    e.classList.remove('bump');
+    void e.offsetWidth;
+    e.classList.add('bump');
+  }
+
   update(dt: number): void {
     const h = this.host;
     const pl = h.player;
+    const gold = String(pl.gold);
+    const gb = this.q.gold.querySelector('b')!;
+    if (gb.textContent !== gold) gb.textContent = gold;
+    if (this.invOpen) this.updateInventory();
     const pct = (v: number): string => `calc(${Math.max(0, Math.min(1, v)) * 100}% - 4px)`;
 
     // joueur
@@ -668,6 +987,13 @@ export class Hud {
       const k = spell.cooldown > 0 ? left / spell.cooldown : 0;
       s.cd.style.background = k > 0 ? `conic-gradient(rgba(14,26,58,.72) ${k * 360}deg, transparent 0)` : 'none';
       s.cdt.textContent = left > 0 ? (left >= 1 ? String(Math.ceil(left)) : left.toFixed(1)) : '';
+      if (spell.item) {
+        // quantité de l'objet ; à 0 la case est grisée
+        const n = s.id === 'potion' ? pl.potions : 0;
+        const qty = s.root.querySelector('.qty')!;
+        if (qty.textContent !== String(n)) qty.textContent = String(n);
+        s.root.classList.toggle('empty', n <= 0);
+      }
       s.root.classList.toggle('aiming', h.aiming === s.id);
       s.root.classList.toggle('auto', !!spell.auto && h.attacking && !!h.target?.alive);
     }
@@ -711,11 +1037,14 @@ export class Hud {
 
     // XP
     this.xpFill.style.width = `calc(${Math.min(1, pl.xp / pl.xpNeeded) * 100}% - 4px)`;
-    const xp = `Lv. ${pl.level} · XP ${pl.xp} / ${pl.xpNeeded} · ${((pl.xp / pl.xpNeeded) * 100).toFixed(1)}%`;
+    // pourcentage seul, 3 chiffres après la virgule
+    const xp = `${((pl.xp / pl.xpNeeded) * 100).toFixed(3)}%`;
+    this.q.player.querySelector<HTMLElement>('.pxp > i')!.style.width = `${Math.min(1, pl.xp / pl.xpNeeded) * 100}%`;
     if (xp !== this.xpShown || !this.xpText.firstChild) this.xpText.innerHTML = this.xpShown = xp;
 
     this.updateLabels();
     this.updateAllies();
+    this.updateSelfBar();
     this.updateNetPanel();
 
     // LEVEL UP! : sort du perso en montant vite, échelle 0,2 → 1,45 (0,12 s), 0,85, 1,12, 1 (rebonds), flotte un peu
@@ -769,6 +1098,32 @@ export class Hud {
       n.el.style.transform = `translate(-50%, -50%) rotate(${n.tilt}deg) scale(${s})`;
       return true;
     });
+  }
+
+  /** Barre de vie au-dessus de son propre perso (comme les mobs), seulement quand il n'est pas à pleine vie. */
+  private selfBar: { bar: HTMLElement; ghost: HTMLElement; fill: HTMLElement; shown: number } | null = null;
+
+  private updateSelfBar(): void {
+    const pl = this.host.player;
+    const ratio = Math.max(0, Math.min(1, pl.hp / Math.max(1, pl.maxHp)));
+    if (!this.selfBar) {
+      const root = el('div', this.q.labels, 'label self');
+      const bar = el('div', root, 'lbar', '<i style="background:#fff;opacity:.8"></i><i style="background:#4fd86a"></i>');
+      this.selfBar = { bar: root, ghost: bar.children[0] as HTMLElement, fill: bar.children[1] as HTMLElement, shown: ratio };
+    }
+    const sb = this.selfBar;
+    // part blanche qui rattrape la vie en retard, comme sur les mobs
+    sb.shown = Math.max(ratio, sb.shown - (1 / 60) * 0.8);
+    const pos = ratio < 1 && !pl.dead ? this.host.project(pl.model.root.position.clone().setY(pl.z + 102)) : null;
+    sb.bar.style.display = pos ? '' : 'none';
+    if (!pos) {
+      sb.shown = ratio;
+      return;
+    }
+    sb.bar.style.left = `${pos.x}px`;
+    sb.bar.style.top = `${pos.y}px`;
+    sb.ghost.style.width = `${sb.shown * 100}%`;
+    sb.fill.style.width = `${ratio * 100}%`;
   }
 
   /** Autres joueurs : nom, niveau et barre de vie au-dessus du perso, et un cadre par joueur sous le sien. */

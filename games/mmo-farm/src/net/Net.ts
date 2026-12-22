@@ -3,7 +3,7 @@ import type { NetMsg } from './protocol';
 
 /**
  * Id de jeu Netlib (lib P2P WebRTC de Poki, signalisation et TURN hébergés gratuitement, sans compte) :
- * un UUID propre à MMO Farm, pour que ses groupes ne se mélangent pas à ceux de Xiao Swarm.
+ * un UUID propre à Xiao Flyff (ex-MMO Farm), pour que ses groupes ne se mélangent pas à ceux de Xiao Swarm.
  */
 const NETLIB_GAME_ID = 'c29aee9f-aaa2-4c09-8c2a-b81025cb6934';
 

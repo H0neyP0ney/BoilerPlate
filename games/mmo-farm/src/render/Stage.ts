@@ -1,9 +1,7 @@
 import {
-  AdditiveBlending,
   CanvasTexture,
   CircleGeometry,
   Color,
-  ConeGeometry,
   DirectionalLight,
   Fog,
   Group,
@@ -12,7 +10,6 @@ import {
   type Material,
   Matrix4,
   Mesh,
-  MeshBasicMaterial,
   PCFShadowMap,
   PerspectiveCamera,
   Plane,
@@ -26,15 +23,16 @@ import {
   Vector3,
   WebGLRenderer,
 } from 'three';
-import { CAMERA, WORLD_H, WORLD_W } from '../config';
+import { CAMERA, SEA, WORLD_H, WORLD_W } from '../config';
 import { paintGround } from '../art/ground';
 import { buildBackdrop } from './backdrop';
 import { applyGroundDetail, scatterGrass } from './groundDetail';
-import type { Prop, PropKind, World } from '../game/World';
+import { Campfire } from './Campfire';
+import { HILLS, type Prop, type PropKind, type World } from '../game/World';
 import { clamp, lerp } from '../util';
 import { propParts, type Part } from './models';
 import { Post } from './Post';
-import { SKY, SUN, skyDome, waterMaterial } from './sky';
+import { oceanMaterial, SKY, SUN, skyDome, waterMaterial } from './sky';
 import { toon } from './toon';
 
 /** Bâtiments qui s'effacent devant la caméra : rayon et hauteur de l'emprise, décalage du centre (vers le nord). */
@@ -86,7 +84,8 @@ export class Stage {
   private shakeT = 0;
   private shakeDur = 0;
   private shakeAmp = 0;
-  private flames: Mesh[] = [];
+  private fires: Campfire[] = [];
+  private world: World | null = null;
   private fireLight: PointLight | null = null;
   private time = 0;
   /** Bâtiments qui s'effacent quand ils cachent le mage (ou contiennent la caméra). */
@@ -109,7 +108,7 @@ export class Stage {
 
     const horizon = new Color(SKY.horizon);
     this.scene.background = horizon;
-    this.scene.fog = new Fog(horizon, 2200, 5600);
+    this.scene.fog = new Fog(horizon, 1600, 6800);
     // soleil du ciel dans la direction d'où vient la lumière (plus bas, pour être visible)
     const az = Math.atan2(SUN_OFFSET.x, SUN_OFFSET.z);
     const sunDir = new Vector3(Math.sin(az) * Math.cos(SUN.elevation), Math.sin(SUN.elevation), Math.cos(az) * Math.cos(SUN.elevation));
@@ -148,6 +147,7 @@ export class Stage {
 
   /** Sol peint, eau de l'étang, décor instancié, feu de camp animé. */
   buildWorld(world: World): void {
+    this.world = world;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     for (const chunk of paintGround(world)) {
       const tex = new CanvasTexture(chunk.canvas);
@@ -155,21 +155,28 @@ export class Stage {
       tex.anisotropy = maxAniso;
       const groundMat = toon(0xffffff, { map: tex });
       applyGroundDetail(groundMat);
-      const mesh = new Mesh(new PlaneGeometry(chunk.w, chunk.h), groundMat);
+      // sol subdivisé (un sommet tous les `HILLS.step`), soulevé par le relief (`World.heightAt`)
+      const geo = new PlaneGeometry(chunk.w, chunk.h, Math.round(chunk.w / HILLS.step), Math.round(chunk.h / HILLS.step));
+      const pos = geo.getAttribute('position');
+      const cx = chunk.x + chunk.w / 2;
+      const cz = chunk.y + chunk.h / 2;
+      // plan couché (rotation x de -90°) : x local → x du monde, y local → -z du monde, z local → hauteur
+      for (let i = 0; i < pos.count; i++) pos.setZ(i, world.heightAt(cx + pos.getX(i), cz - pos.getY(i)));
+      geo.computeVertexNormals();
+      const mesh = new Mesh(geo, groundMat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.set(chunk.x + chunk.w / 2, 0, chunk.y + chunk.h / 2);
       mesh.receiveShadow = true;
       this.scene.add(mesh);
     }
-    // herbe au-delà de la carte (l'horizon n'est jamais vide)
-    const outsideMat = toon(0x3f9e55);
-    applyGroundDetail(outsideMat);
-    const outside = new Mesh(new PlaneGeometry(20000, 20000), outsideMat);
-    outside.rotation.x = -Math.PI / 2;
-    outside.position.set(WORLD_W / 2, -2, WORLD_H / 2);
-    outside.receiveShadow = true;
-    this.scene.add(outside);
-    buildBackdrop(this.scene, WORLD_W / 2, WORLD_H / 2, WORLD_W / 2, WORLD_H / 2);
+    // océan à perte de vue autour de l'île (opaque : cache le fond marin du sol)
+    const oceanMat = oceanMaterial();
+    this.animated.push(oceanMat);
+    const ocean = new Mesh(new PlaneGeometry(40000, 40000), oceanMat);
+    ocean.rotation.x = -Math.PI / 2;
+    ocean.position.set(WORLD_W / 2, SEA.surface, WORLD_H / 2);
+    this.scene.add(ocean);
+    buildBackdrop(this.scene, WORLD_W / 2, WORLD_H / 2);
     // plantes et fleurs en 3D
     scatterGrass(this.scene, world);
 
@@ -192,12 +199,12 @@ export class Stage {
     const base = new Matrix4();
     const scale = new Matrix4();
     for (const p of world.props) {
-      if (p.kind === 'campfire') this.addFire(p.x, p.y);
+      if (p.kind === 'campfire') this.addFire(p.x, p.y, p.z ?? 0);
       if (FADE_SIZE[p.kind]) {
         this.addFadeable(p, parts[p.kind]);
         continue;
       }
-      base.makeRotationY(p.rot).setPosition(p.x, 0, p.y);
+      base.makeRotationY(p.rot).setPosition(p.x, p.z ?? 0, p.y);
       scale.makeScale(p.scale * p.sx, p.scale, p.scale);
       const list = byKind.get(p.kind) ?? [];
       list.push(base.clone().multiply(scale));
@@ -219,7 +226,7 @@ export class Stage {
   /** Bâtiment en objets séparés, avec ses propres matériaux (transparence quand il cache le mage). */
   private addFadeable(p: Prop, parts: Part[]): void {
     const g = new Group();
-    g.position.set(p.x, 0, p.y);
+    g.position.set(p.x, p.z ?? 0, p.y);
     g.rotation.y = p.rot;
     const mats: Material[] = [];
     const own = new Map<Material, Material>();
@@ -274,20 +281,11 @@ export class Stage {
     }
   }
 
-  /** Flammes du feu de camp (cônes lumineux qui vacillent) et sa lumière chaude. */
-  private addFire(x: number, z: number): void {
-    const g = new Group();
-    g.position.set(x, 0, z);
-    const colors = [0xff5a1a, 0xff9a2a, 0xffe07a];
-    colors.forEach((c, i) => {
-      const m = new Mesh(new ConeGeometry(10 - i * 2.6, 34 - i * 8, 7), new MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false }));
-      m.position.y = 15 - i * 3;
-      g.add(m);
-      this.flames.push(m);
-    });
-    this.scene.add(g);
-    const light = new PointLight(0xff9a40, 22000, 380, 2);
-    light.position.set(x, 40, z);
+  /** Feu de camp : flammes, braises et fumée en particules (`render/Campfire.ts`) et sa lumière chaude. */
+  private addFire(x: number, z: number, y: number): void {
+    this.fires.push(new Campfire(this.scene, x, z, y));
+    const light = new PointLight(0xff9a40, 9000, 300, 2);
+    light.position.set(x, y + 34, z);
     this.scene.add(light);
     this.fireLight = light;
   }
@@ -296,7 +294,15 @@ export class Stage {
   groundAt(sx: number, sy: number): Vector3 | null {
     this.setRay(sx, sy);
     const out = new Vector3();
-    return this.raycaster.ray.intersectPlane(this.groundPlane, out);
+    const ray = this.raycaster.ray;
+    if (!ray.intersectPlane(this.groundPlane, out)) return null;
+    // relief : on remonte le plan à la hauteur du terrain sous le point trouvé, quelques fois (pentes douces)
+    const plane = this.groundPlane.clone();
+    for (let k = 0; k < 4 && this.world; k++) {
+      plane.constant = -this.world.heightAt(out.x, out.z);
+      if (!ray.intersectPlane(plane, out)) break;
+    }
+    return out;
   }
 
   /** Rayon de la caméra sous un point de l'écran. */
@@ -361,17 +367,14 @@ export class Stage {
     this.camera.lookAt(f.x, f.y + CAMERA.lookHeight + up, f.z);
     this.sky.position.copy(this.camera.position);
     for (const m of this.animated) m.uniforms.time.value = this.time;
-    this.updateFades(dt, tx, tz);
+    // plus de transparence des bâtiments qui masquent le perso (retirée à la demande) : `updateFades` n'est plus appelé
+    void this.updateFades;
     // l'ombre suit la zone affichée
     this.sun.position.set(f.x + SUN_OFFSET.x, SUN_OFFSET.y, f.z + SUN_OFFSET.z);
     this.sun.target.position.set(f.x, 0, f.z);
 
-    this.flames.forEach((m, i) => {
-      const s = 1 + Math.sin(this.time * (9 + i * 3) + i) * 0.12 + Math.sin(this.time * 23 + i * 2) * 0.06;
-      m.scale.set(1 / s, s, 1 / s);
-      m.rotation.y = this.time * (1 + i);
-    });
-    if (this.fireLight) this.fireLight.intensity = 22000 * (0.85 + Math.sin(this.time * 13) * 0.08 + Math.sin(this.time * 31) * 0.07);
+    for (const f of this.fires) f.update(dt, this.renderer.domElement.height);
+    if (this.fireLight) this.fireLight.intensity = 9000 * (0.85 + Math.sin(this.time * 13) * 0.08 + Math.sin(this.time * 31) * 0.07);
   }
 
   render(): void {

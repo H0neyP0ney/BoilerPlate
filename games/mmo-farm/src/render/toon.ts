@@ -4,7 +4,6 @@ import {
   MeshToonMaterial,
   NearestFilter,
   RedFormat,
-  type Side,
   type Texture,
 } from 'three';
 
@@ -45,8 +44,9 @@ export function toon(color: number, opts: ToonOpts = {}): MeshToonMaterial {
     emissive: opts.emissive ?? 0,
     map: opts.map ?? null,
     gradientMap: toonGradient(),
-    side: (opts.side === 'double' ? DoubleSide : undefined) as Side | undefined,
   });
+  // `side` n'est passé que s'il est double (undefined fait râler Three.js à chaque matériau)
+  if (opts.side === 'double') m.side = DoubleSide;
   // `flatShading` n'est pas typé sur MeshToonMaterial mais son shader le gère
   if (opts.flat) (m as unknown as { flatShading: boolean }).flatShading = true;
   return m;

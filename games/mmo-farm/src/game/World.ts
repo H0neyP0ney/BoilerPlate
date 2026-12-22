@@ -1,9 +1,9 @@
 import { CatmullRomCurve3, Vector3 } from 'three';
-import { CAMP, FOREST_X, PATH, WORLD_H, WORLD_W } from '../config';
+import { CAMP, CENTER, coastR, FOREST_R, PATH, SEA, WORLD_H, WORLD_W } from '../config';
 import { SPAWNS } from '../data/spawns';
 import { PATH_RADIUS, type GroundPlan } from '../art/ground';
 import { clamp, Rng } from '../util';
-import { propSolids, pushOut, type Solid, surfaceUnder, wall } from './solids';
+import { propSolids, pushOut, type Solid, surfaceUnder } from './solids';
 
 /** Hauteur de marche franchie sans sauter (bord de toit, pente, petit caillou). */
 export const STEP = 8;
@@ -12,7 +12,7 @@ export const BODY_HEIGHT = 64;
 
 export type Zone = 'camp' | 'prairie' | 'forest';
 
-/** Obstacle circulaire (tronc, rocher, mur) : bloque le joueur, pas les Ébats qui volent. */
+/** Obstacle circulaire (tronc, rocher, mur) : bloque le joueur et les slimes (`Game.solid`). */
 export interface Obstacle {
   x: number;
   y: number;
@@ -41,7 +41,8 @@ export type PropKind =
   | 'fence'
   | 'well'
   | 'wheat'
-  | 'hay';
+  | 'hay'
+  | 'reed';
 
 /**
  * Un objet posé : position au sol (x, y du plan = x, z en 3D), rotation autour de la verticale (radians), échelle,
@@ -54,15 +55,41 @@ export interface Prop {
   rot: number;
   scale: number;
   sx: number;
+  /** Hauteur du terrain sous l'objet (posée par `World.buildHeights`). */
+  z?: number;
 }
+
+/**
+ * Relief du terrain : collines douces (bruit lissé) dans la prairie et la forêt ; plat sur le chemin, le village, la
+ * place, l'étang, le champ, au pied des bâtiments et aux bords de la carte (raccord avec le sol plat au-delà).
+ */
+export const HILLS = {
+  /** Hauteur maximale d'une colline (le saut monte à ~120). */
+  height: 95,
+  /** Taille des collines (unités : longueur d'onde du bruit principal). */
+  scale: 420,
+  /** Pas de la grille de hauteurs (et des sommets du sol 3D). */
+  step: 16,
+  /** Plat jusqu'à `flat` unités du bord de ces zones, puis la pente monte jusqu'à `ramp` unités plus loin. */
+  path: { flat: 30, ramp: 150 },
+  village: { flat: 420, ramp: 260 },
+  around: { flat: 40, ramp: 140 },
+  edge: { flat: 70, ramp: 260 },
+};
+
+/** Objets posés sur du plat (le relief s'aplatit autour d'eux). */
+const FLAT_KINDS: PropKind[] = ['house_a', 'house_b', 'stall', 'well', 'campfire', 'hay', 'fence'];
+
+const smooth = (t: number): number => {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+};
 
 /** Rayon de collision par sorte (0 = traversable). */
 const PROP_RADIUS: Partial<Record<PropKind, number>> = {
   tree_oak: 18,
   tree_dark: 20,
   tree_pine: 15,
-  bush: 16,
-  rock: 16,
   rock_big: 30,
   stump: 14,
   campfire: 20,
@@ -77,10 +104,16 @@ const PROP_RADIUS: Partial<Record<PropKind, number>> = {
 
 const CELL = 128;
 
-/** Place du village, étang et champ de blé (près du camp). */
+/** Place du village, étang (dans la prairie, au nord-ouest) et champ de blé (au sud-ouest du village). */
 export const PLAZA = { x: CAMP.x, y: CAMP.y + 10, rx: 170, ry: 120 };
-export const LAKE = { x: 330, y: 960, rx: 210, ry: 125 };
-export const FIELD = { x: 150, y: 1830, w: 300, h: 170 };
+export const LAKE = { x: CAMP.x - 560, y: CAMP.y - 430, rx: 210, ry: 125 };
+export const FIELD = { x: CAMP.x - 270, y: CAMP.y + 390, w: 300, h: 170 };
+
+/**
+ * Étang peu profond : on le traverse à pied, de l'eau jusqu'aux chevilles. Le fond descend en cuvette jusqu'à
+ * `depth` sous le sol (la surface de l'eau est à `surface`) ; on y marche `slow` fois moins vite.
+ */
+export const WATER = { surface: 1.2, depth: 9, slow: 0.78 } as const;
 
 function hash(x: number, y: number, seed: number): number {
   let h = (x * 374761393 + y * 668265263 + seed * 2147483647) | 0;
@@ -130,6 +163,10 @@ export class World implements GroundPlan {
   readonly solids: Solid[] = [];
   private readonly solidGrid = new Map<number, Solid[]>();
   private readonly rnd = new Rng(1234);
+  /** Hauteurs du terrain sur une grille de pas `HILLS.step` (lues en bilinéaire par `heightAt`). */
+  private heights = new Float32Array(0);
+  readonly hCols = Math.floor(WORLD_W / HILLS.step) + 1;
+  readonly hRows = Math.floor(WORLD_H / HILLS.step) + 1;
 
   constructor() {
     const curve = new CatmullRomCurve3(PATH.map(([x, y]) => new Vector3(x, 0, y)));
@@ -137,11 +174,125 @@ export class World implements GroundPlan {
     this.buildLake();
     this.buildVillage();
     this.buildDecor();
+    this.buildHeights();
   }
 
-  /** > 0 en forêt, < 0 en prairie ; frontière irrégulière. */
+  /** Hauteur du terrain en (x, y) (0 hors de la carte et sur les zones plates). */
+  heightAt(x: number, y: number): number {
+    const fx = x / HILLS.step;
+    const fy = y / HILLS.step;
+    const i = Math.floor(fx);
+    const j = Math.floor(fy);
+    if (i < 0 || j < 0 || i >= this.hCols - 1 || j >= this.hRows - 1) return SEA.floor;
+    const tx = fx - i;
+    const ty = fy - j;
+    const h = this.heights;
+    const k = j * this.hCols + i;
+    const a = h[k] + (h[k + 1] - h[k]) * tx;
+    const b = h[k + this.hCols] + (h[k + this.hCols + 1] - h[k + this.hCols]) * tx;
+    return a + (b - a) * ty;
+  }
+
+  /** Hauteur d'un sommet de la grille (sol 3D). */
+  heightCell(i: number, j: number): number {
+    return this.heights[j * this.hCols + i] ?? 0;
+  }
+
+  /**
+   * Calcule la grille de hauteurs, puis pose les objets et leurs volumes dessus (un arbre sur une colline monte avec
+   * elle). Bruit à deux échelles ; « aplatissement » = 0 sur les zones plates, 1 en pleine nature.
+   */
+  private buildHeights(): void {
+    const H = HILLS;
+    const flatProps = this.props.filter((p) => FLAT_KINDS.includes(p.kind));
+    this.heights = new Float32Array(this.hCols * this.hRows);
+    for (let j = 0; j < this.hRows; j++) {
+      for (let i = 0; i < this.hCols; i++) {
+        const x = i * H.step;
+        const y = j * H.step;
+        // fond de l'étang : cuvette sous la surface de l'eau
+        const lk = Math.hypot((x - LAKE.x) / LAKE.rx, (y - LAKE.y) / LAKE.ry);
+        if (lk < 1) {
+          this.heights[j * this.hCols + i] = -WATER.depth * smooth((1 - lk) / 0.3);
+          continue;
+        }
+        // rivage : plage qui plonge doucement sous la mer, puis le fond
+        const sh = this.shore(x, y);
+        if (sh < SEA.beach) {
+          this.heights[j * this.hCols + i] = Math.max(SEA.floor, (sh - SEA.beach) * SEA.slope);
+          continue;
+        }
+        let m = smooth((sh - SEA.beach - H.edge.flat) / H.edge.ramp);
+        if (m <= 0) continue;
+        m *= smooth((Math.hypot(x - CAMP.x, y - CAMP.y) - H.village.flat) / H.village.ramp);
+        if (m <= 0) continue;
+        m *= smooth((this.pathDistance(x, y) - PATH_RADIUS - H.path.flat) / H.path.ramp);
+        if (m <= 0) continue;
+        // étang et champ : distance approchée au bord de l'ellipse / du rectangle
+        const le = Math.hypot((x - LAKE.x) / LAKE.rx, (y - LAKE.y) / LAKE.ry);
+        m *= smooth(((le - 1) * Math.min(LAKE.rx, LAKE.ry) - H.around.flat) / H.around.ramp);
+        const fdx = Math.max(FIELD.x - x, 0, x - FIELD.x - FIELD.w);
+        const fdy = Math.max(FIELD.y - y, 0, y - FIELD.y - FIELD.h);
+        m *= smooth((Math.hypot(fdx, fdy) - H.around.flat) / H.around.ramp);
+        for (const p of flatProps) {
+          const d = Math.hypot(x - p.x, y - p.y);
+          if (d < 400) m *= smooth((d - 60 - H.around.flat) / H.around.ramp);
+        }
+        if (m <= 0) continue;
+        // collines : bruit principal + petit bruit de détail, centrés pour avoir des creux et des bosses douces
+        const n = noise(x / H.scale, y / H.scale, 11) * 0.75 + noise(x / (H.scale * 0.4), y / (H.scale * 0.4), 12) * 0.25;
+        this.heights[j * this.hCols + i] = Math.max(0, n - 0.22) / 0.78 * H.height * m;
+      }
+    }
+    // objets et volumes posés sur le terrain
+    for (const p of this.props) p.z = this.heightAt(p.x, p.y);
+    for (const so of this.solids) {
+      if (so.top >= 1e6) continue;
+      const z = this.heightAt(so.x, so.y);
+      so.top += z;
+      so.bottom += z;
+    }
+  }
+
+  /** > 0 en forêt, < 0 en prairie ; frontière irrégulière, en couronne autour du village. */
   forestness(x: number, y: number): number {
-    return x - FOREST_X + (noise(x / 380, y / 380, 3) - 0.5) * 520 + (noise(x / 120, y / 120, 7) - 0.5) * 90;
+    return Math.hypot(x - CENTER.x, y - CENTER.y) - FOREST_R + (noise(x / 380, y / 380, 3) - 0.5) * 380 + (noise(x / 120, y / 120, 7) - 0.5) * 90;
+  }
+
+  /** Distance au rivage de l'île (> 0 sur l'île, < 0 en mer), le long du rayon depuis le centre. */
+  shore(x: number, y: number): number {
+    return coastR(Math.atan2(y - CENTER.y, x - CENTER.x)) - Math.hypot(x - CENTER.x, y - CENTER.y);
+  }
+
+  /** Dans l'étang ? */
+  private inLake(x: number, y: number): boolean {
+    return ((x - LAKE.x) / (LAKE.rx * 0.9)) ** 2 + ((y - LAKE.y) / (LAKE.ry * 0.88)) ** 2 < 1;
+  }
+
+  /** Dans l'eau (étang, ou mer au bord de l'île) ? */
+  inWater(x: number, y: number): boolean {
+    return this.inLake(x, y) || (this.shore(x, y) < SEA.beach && this.heightAt(x, y) < SEA.surface);
+  }
+
+  /** Niveau de l'eau en (x, y) : étang ou mer. */
+  waterLevel(x: number, y: number): number {
+    return this.inLake(x, y) ? WATER.surface : SEA.surface;
+  }
+
+  /** Hauteur de ce qui est visible au sol : la surface de l'eau sur l'étang et la mer, sinon le terrain. */
+  surfaceAt(x: number, y: number): number {
+    const h = this.heightAt(x, y);
+    return this.inWater(x, y) ? Math.max(h, this.waterLevel(x, y)) : h;
+  }
+
+  /** Garde un cercle de rayon `r` sur l'île (on peut entrer un peu dans la mer : `SEA.reach`). */
+  private keepIn(x: number, y: number, r: number): { x: number; y: number } {
+    const dx = x - CENTER.x;
+    const dy = y - CENTER.y;
+    const d = Math.hypot(dx, dy);
+    const max = coastR(Math.atan2(dy, dx)) + SEA.reach - r;
+    if (d <= max) return { x, y };
+    return { x: CENTER.x + (dx / d) * max, y: CENTER.y + (dy / d) * max };
   }
 
   pathDistance(x: number, y: number): number {
@@ -159,16 +310,17 @@ export class World implements GroundPlan {
     return this.forestness(x, y) > 0 ? 'forest' : 'prairie';
   }
 
-  /** L'étang bloque le passage : une grille de cercles qui le remplit. */
+  /** Étang peu profond (traversable, voir `WATER`) : rochers et touffes de roseaux 3D sur la rive. */
   private buildLake(): void {
-    for (let y = LAKE.y - LAKE.ry; y <= LAKE.y + LAKE.ry; y += 40) {
-      for (let x = LAKE.x - LAKE.rx; x <= LAKE.x + LAKE.rx; x += 40) {
-        const k = ((x - LAKE.x) / LAKE.rx) ** 2 + ((y - LAKE.y) / LAKE.ry) ** 2;
-        if (k <= 0.85) {
-          this.addObstacle(x, y, 30);
-          this.addSolid(wall(x, y, 30));
-        }
-      }
+    const rnd = this.rnd;
+    for (let i = 0; i < 34; i++) {
+      const a = (i / 34) * Math.PI * 2 + rnd.real(-0.08, 0.08);
+      // les pieds dans l'eau ou juste au bord
+      const k = rnd.real(0.84, 1.02);
+      const x = LAKE.x + Math.cos(a) * LAKE.rx * k;
+      const y = LAKE.y + Math.sin(a) * LAKE.ry * k;
+      if (Math.hypot(x - (LAKE.x + LAKE.rx + 20), y - (LAKE.y + 30)) < 50) continue;
+      this.props.push({ kind: 'reed', x, y, rot: rnd.real(0, Math.PI * 2), scale: rnd.real(0.8, 1.25), sx: 1 });
     }
     this.place('rock_big', LAKE.x + LAKE.rx + 20, LAKE.y + 30);
     this.place('rock', LAKE.x - LAKE.rx + 10, LAKE.y + LAKE.ry + 6);
@@ -246,6 +398,8 @@ export class World implements GroundPlan {
   /** Lieu libre pour un objet du décor (hors chemin, village, étang, champ). */
   private isClear(x: number, y: number, path: number): boolean {
     return (
+      // rien sur la plage ni dans la mer
+      this.shore(x, y) > 170 &&
       this.pathDistance(x, y) > path &&
       Math.hypot(x - CAMP.x, y - CAMP.y) > 380 &&
       ((x - LAKE.x) / (LAKE.rx + 70)) ** 2 + ((y - LAKE.y) / (LAKE.ry + 70)) ** 2 > 1 &&
@@ -258,20 +412,6 @@ export class World implements GroundPlan {
     const clear = (x: number, y: number, path: number): boolean => this.isClear(x, y, path);
     const tree = (x: number, y: number, kind: 'tree_oak' | 'tree_dark' | 'tree_pine'): void =>
       this.place(kind, x, y, rnd.real(0, Math.PI * 2), rnd.real(0.85, 1.15));
-
-    // Bordure : rideau d'arbres tout autour de la carte
-    const border = (x: number, y: number): void => {
-      if (!clear(x, y, 70)) return;
-      tree(x, y, this.forestness(x, y) > 0 ? rnd.pick(['tree_dark', 'tree_pine'] as const) : 'tree_oak');
-    };
-    for (let x = 30; x < WORLD_W; x += 62) {
-      border(x + rnd.between(-10, 10), rnd.between(20, 70));
-      border(x + rnd.between(-10, 10), WORLD_H - rnd.between(10, 40));
-    }
-    for (let y = 60; y < WORLD_H; y += 62) {
-      border(rnd.between(20, 70), y + rnd.between(-10, 10));
-      border(WORLD_W - rnd.between(10, 50), y + rnd.between(-10, 10));
-    }
 
     // Forêt : grille irrégulière d'arbres, clairières autour des groupes de mobs
     for (let gy = 140; gy < WORLD_H - 100; gy += 92) {
@@ -292,8 +432,8 @@ export class World implements GroundPlan {
     // Prairie : bouts de clôture abandonnés et gros rochers
     let fences = 0;
     for (let tries = 0; tries < 200 && fences < 10; tries++) {
-      const x = rnd.between(250, FOREST_X - 250);
-      const y = rnd.between(250, WORLD_H - 250);
+      const x = rnd.between(CENTER.x - FOREST_R, CENTER.x + FOREST_R);
+      const y = rnd.between(CENTER.y - FOREST_R, CENTER.y + FOREST_R);
       if (this.forestness(x, y) > -120 || !clear(x, y, 110) || this.nearSpawnCenter(x, y, 1.05)) continue;
       if (this.obstacles.some((o) => Math.hypot(o.x - x, o.y - y) < 150)) continue;
       if (rnd.frac() < 0.5) {
@@ -350,7 +490,8 @@ export class World implements GroundPlan {
    * STEP au-dessus de ses pieds (0 = le sol). `margin` : rayon du pied (on tient tant qu'un bout touche).
    */
   floorAt(x: number, y: number, z: number, margin: number): number {
-    let floor = 0;
+    // le terrain (collines) se monte toujours en marchant
+    let floor = this.heightAt(x, y);
     for (const s of this.solidsNear(x, y)) {
       const h = surfaceUnder(s, x, y, margin);
       if (h > floor && h <= z + STEP) floor = h;
@@ -373,8 +514,7 @@ export class World implements GroundPlan {
         y = c.y;
       }
     }
-    const pad = 60;
-    return { x: clamp(x, pad + r, WORLD_W - pad - r), y: clamp(y, pad + r, WORLD_H - pad - r) };
+    return this.keepIn(x, y, r);
   }
 
   /** Le perso serait-il dans un mur à cette position (et cette hauteur) ? */
@@ -407,8 +547,7 @@ export class World implements GroundPlan {
         }
       }
     }
-    const pad = 60;
-    return { x: clamp(x, pad + r, WORLD_W - pad - r), y: clamp(y, pad + r, WORLD_H - pad - r) };
+    return this.keepIn(x, y, r);
   }
 
   blocked(x: number, y: number, r: number): boolean {
